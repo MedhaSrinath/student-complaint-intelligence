@@ -13,3 +13,5 @@ env/
 .pytest_cache/
 *.bak
 .DS_Store
+data/raw/
+

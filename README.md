@@ -132,3 +132,6 @@ student-complaint-intelligence/
 ├── scripts/                    # Dataset analysis, evaluation, DB inspection, and training scripts
 └── tests/                      # Unit tests (run with: python -m pytest tests -q)
 ```
+
+> **Datasets note:** Raw datasets are not stored in the repository. `data/processed/` holds the cleaned versions used by the experiments (see `data/processed/DATASET_MANIFEST.md` for the original dataset sources). To re-run `scripts/clean_and_prepare_datasets.py`, place the raw files in `data/raw/` locally first.
+
