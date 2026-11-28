@@ -68,3 +68,67 @@ Duration: 3 days
 
 Similar Complaints: 12
 Recurring Issue: Block C Wi-Fi
+```
+
+## Setup
+
+1. Create and activate a virtual environment (recommended), then install dependencies from the repository root:
+
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+   > **Note:** `scikit-learn` must match the pinned version (`1.7.0`) so the saved `.pkl` models load properly.
+
+2. Optional — download the spaCy English model for enhanced entity extraction:
+
+   ```bash
+   python -m spacy download en_core_web_sm
+   ```
+
+3. **Storage:** CampusPulse uses **SQLite only** (`complaint_database.py` / `campuspulse.db`), not Firebase. The database is initialized automatically at runtime.
+
+4. **Secrets configuration (`.streamlit/secrets.toml`):** Create `.streamlit/secrets.toml` with your own credentials and department routing emails (do not commit this file):
+
+   ```toml
+   [general]
+   sender_email = "your-sender-email@example.com"
+   app_password = "your-app-password"
+
+   [departments]
+   Academic = "academic-dept@example.com"
+   Administrative = "admin-dept@example.com"
+   Finance = "finance-dept@example.com"
+   Infrastructure = "infrastructure-dept@example.com"
+   Technical = "technical-dept@example.com"
+   Maintenance = "maintenance-dept@example.com"
+   ```
+
+## Run
+
+Run the Streamlit app from the repository root (all internal paths are relative to the root):
+
+```bash
+streamlit run app.py
+```
+
+## Folder Structure
+
+```text
+student-complaint-intelligence/
+├── app.py                      # Streamlit web application
+├── nlp_pipeline.py             # Core NLP classification, sentiment, priority, and similarity
+├── complaint_database.py       # SQLite database persistence
+├── department_routing.py       # Department routing & email lookup from secrets
+├── email_utils.py              # Email notification helpers
+├── duplicate_detection.py      # TF-IDF duplicate & recurring group detection
+├── duration_extraction.py      # Duration / time-span extraction
+├── emotion_detection.py        # Heuristic emotion detection
+├── entity_extraction.py        # Entity extraction (optional spaCy support)
+├── dataset/                    # Complaint datasets
+├── data/                       # Additional data files
+├── models/                     # Saved ML models (.pkl)
+├── experiments/                # Experiment artifacts (includes runtime logreg_model.pkl)
+├── scripts/                    # Dataset analysis, evaluation, DB inspection, and training scripts
+└── tests/                      # Unit tests (run with: python -m pytest tests -q)
+```
