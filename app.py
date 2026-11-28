@@ -802,6 +802,11 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 pending_submission["text"],
                 pending_submission["result"],
             )
+            email_sent = send_complaint_notification(
+                complaint_id,
+                pending_submission["text"],
+                pending_submission["result"],
+            )
             st.session_state["last_submission"] = {
                 "id": complaint_id,
                 **pending_submission,
