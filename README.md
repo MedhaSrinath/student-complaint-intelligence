@@ -29,7 +29,7 @@ This project aims to develop an NLP-based system that can automatically understa
   Uses semantic similarity to identify complaints that describe the same or similar issue even when different words are used.
 
 - **Live Duplicate Suggestions**  
-  Before a new complaint is submitted, TF-IDF compares it with previously submitted complaints and suggests likely matches. Students can review the existing complaint and its status before deciding whether to submit anyway. The current 20% similarity cutoff is provisional and can be evaluated with `python evaluate_duplicate_detection.py`.
+  Before a new complaint is submitted, TF-IDF compares it with previously submitted complaints and suggests likely matches. Students can review the existing complaint and its status before deciding whether to submit anyway. The current 20% similarity cutoff is provisional and can be evaluated with `python scripts/evaluate_duplicate_detection.py`.
 
 - **Recurring Complaint Groups**
   Groups similar submitted complaints using TF-IDF, labels each group with its most relevant terms, and shows the number of related reports to help admins spot possible recurring issues.
