@@ -17,9 +17,6 @@ from duplicate_detection import (
     find_recurring_complaint_groups as group_submitted_complaints,
     find_similar_submitted_complaints as match_submitted_complaints,
 )
-
-# expose the name expected by app.py
-find_similar_submitted_complaints = match_submitted_complaints
 from duration_extraction import extract_duration_mentions
 from department_routing import rank_department_predictions
 from emotion_detection import detect_emotion

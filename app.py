@@ -15,8 +15,7 @@ from complaint_database import (
     update_complaint_status,
 )
 
-from email_utils import send_email, send_complaint_notification
-from department_routing import get_department_email
+from email_utils import send_complaint_notification
 
 # =====================================================
 # PAGE CONFIG
