@@ -9,3 +9,7 @@ env/
 *.sqlite3
 .ipynb_checkpoints/
 .streamlit/secrets.toml
+.vscode/
+.pytest_cache/
+*.bak
+.DS_Store
