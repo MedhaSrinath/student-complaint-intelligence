@@ -1239,13 +1239,7 @@ elif page == "NLP Pipeline":
         else:
             try:
                 with st.spinner("Processing complaint through NLP stages..."):
-                    import spacy
-                    from nlp_pipeline import (
-                        nlp as spacy_nlp,
-                        tfidf_vectorizer as live_tfidf,
-                        process_complaint as run_process_complaint,
-                    )
-                    from edit_distance import suggest_corrections
+                    from nlp_pipeline import process_complaint as run_process_complaint
 
                     pipeline_res = run_process_complaint(cleaned_text)
                     st.session_state["nlp_demo_results"] = pipeline_res
@@ -1254,8 +1248,18 @@ elif page == "NLP Pipeline":
                 st.error(f"Error executing NLP pipeline: {ex}")
 
     if "nlp_demo_results" in st.session_state:
+        # Import needed resources for rendering results
+        from nlp_pipeline import nlp as spacy_nlp, tfidf_vectorizer as live_tfidf
+        from edit_distance import suggest_corrections
+        from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+        
+        # Retrieve stored results and the cleaned text
         pipeline_res = st.session_state["nlp_demo_results"]
         cleaned_text = st.session_state.get("nlp_demo_analyzed_text", demo_sample_text)
+        
+        # Show caption with the analyzed text
+        st.caption(f"Showing results for: {cleaned_text}")
+
 
         st.write("")
         demo_tabs = st.tabs([
