@@ -138,11 +138,29 @@ student-complaint-intelligence/
 
 > **Datasets note:** Raw datasets are not stored in the repository. `data/processed/` holds the cleaned versions used by the experiments (see `data/processed/DATASET_MANIFEST.md` for the original dataset sources). To re-run `scripts/clean_and_prepare_datasets.py`, place the raw files in `data/raw/` locally first.
 
-## Known Limitations
+## NLP Techniques Used (Syllabus Mapping)
 
-- The lift/elevator → `Maintenance` routing rule is inactive with the current department model because that model does not have a `Maintenance` class.
-- Department predictions often have low confidence on natural sentences.
-- Complaints are stored in `campuspulse.db` (SQLite), which is lost on hosts with ephemeral/temporary disks; deployment requires a persistent database.
-- The `+1` endorsement guard is limited per browser session only and is not cross-session abuse protection.
+| Module | Topic | Technique / Method | Implementation File / Page |
+| :--- | :--- | :--- | :--- |
+| **Module 1: Foundations** | Tokenization, Normalization, Lemmatization | RegEx tokenization, spaCy lemmas, stop word removal | `nlp_pipeline.py`, `app.py` ("NLP Pipeline") |
+| **Module 1: Foundations** | Minimum Edit Distance | Dynamic-programming Levenshtein distance & spelling suggestions | `edit_distance.py`, `app.py` ("NLP Pipeline" Stage 0) |
+| **Module 2: Sequences & Syntax** | Part-of-Speech Tagging | Universal & fine-grained Penn Treebank POS tags via spaCy | `nlp_pipeline.py`, `app.py` ("NLP Pipeline" Stage 2) |
+| **Module 2: Sequences & Syntax** | Information & Entity Extraction | Rule-based campus locations, duration extraction regex, spaCy NER | `entity_extraction.py`, `duration_extraction.py`, `app.py` |
+| **Module 2: Sequences & Syntax** | N-gram Language Modeling | Bigram model with MLE, Laplace (Add-1), Add-k smoothing & perplexity | `ngram_lm.py`, `app.py` ("N-gram Analysis") |
+| **Module 3: Vector Semantics** | TF-IDF Representations | TF-IDF sublinear word and character n-grams | `nlp_pipeline.py`, `duplicate_detection.py`, `app.py` |
+| **Module 3: Vector Semantics** | Semantic Embeddings & Similarity | Sentence-BERT (`all-MiniLM-L6-v2`) dense vector cosine similarity | `nlp_pipeline.py`, `app.py` ("Submit Complaint" & "NLP Pipeline") |
+| **Module 4: Transformers** | Transformer Inference | Pretrained RoBERTa sentiment classifier (`twitter-roberta-base-sentiment-latest`) | `nlp_pipeline.py`, `app.py` |
+| **Module 5: Applications** | Text Classification & Emotion Analysis | Logistic Regression classifiers & keyword emotion detection | `nlp_pipeline.py`, `emotion_detection.py`, `department_routing.py` |
+
+## Limitations and Future Work
+
+- **Classical Classifiers:** Department and urgency classifiers rely on classical ML (TF-IDF 1-2 grams + Logistic Regression).
+- **Rule-based Logic:** Priority scoring and emotion detection use heuristic rule-based systems rather than end-to-end trained neural models.
+- **No Transformer Fine-Tuning:** Transformer models are utilized purely for inference (zero-shot/feature extraction); fine-tuning domain-specific language models is reserved for future iterations.
+- **Embeddings:** Dense representation utilizes Sentence-BERT; static word embedding baselines (Word2Vec / FastText) are not currently utilized in the live pipeline.
+- **In-Memory Search:** Semantic similarity search operates in-memory across tensors without an external vector database (such as Milvus, Chroma, or Pinecone).
+- **Model Confidence:** Department predictions frequently exhibit low confidence on unstructured, natural student sentences due to limited training dataset size.
+- **Storage & Routing:** The lift/elevator → `Maintenance` routing rule is inactive with the current department model because that model has no `Maintenance` class. Complaints reside in local SQLite (`campuspulse.db`), requiring external persistent database mounting for production deployments.
+
 
 

@@ -6,6 +6,7 @@ import html
 import hmac
 import time
 from datetime import datetime
+import math
 import re
 import sqlite3
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -495,11 +496,13 @@ with st.sidebar:
             "Complaint Management",
             "Reports",
             "N-gram Analysis",
+            "NLP Pipeline",
             "Submit Complaint",
         ]
     else:
         nav_options = [
             "Submit Complaint",
+            "NLP Pipeline",
             "Admin Login",
         ]
 
@@ -508,14 +511,12 @@ with st.sidebar:
     if target_page and target_page in nav_options:
         default_index = nav_options.index(target_page)
     else:
-        current_page = st.session_state.get("nav_page", nav_options[0])
-        default_index = nav_options.index(current_page) if current_page in nav_options else 0
+        default_index = 0
 
     page = st.radio(
         "Navigation",
         nav_options,
         index=default_index,
-        key="nav_page",
         label_visibility="collapsed"
     )
 
@@ -584,7 +585,7 @@ if page == "Admin Login":
     st.stop()
 
 # Safety gate for direct URL/state access
-public_pages = {"Submit & Analyze", "Submit Complaint", "Admin Login"}
+public_pages = {"Submit & Analyze", "Submit Complaint", "NLP Pipeline", "Admin Login"}
 if page not in public_pages and not st.session_state.get("is_admin", False):
     with st.container(border=True):
         st.subheader("Admin login")
@@ -1015,6 +1016,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
         ])
 
         with tab1:
+            st.caption("Technique: TF-IDF + Logistic Regression")
             col_d, col_u = st.columns(2)
             with col_d:
                 st.markdown("#### Department Predictions")
@@ -1057,6 +1059,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                     st.info("Urgency breakdown not available.")
 
         with tab2:
+            st.caption("Technique: RoBERTa (Hugging Face)")
             sent_label = sentiment.get("sentiment", "Neutral")
             sent_conf = sentiment.get("confidence", 0)
             prio_label = priority.get("priority", "Medium")
@@ -1096,6 +1099,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 )
 
         with tab3:
+            st.caption("Technique: spaCy NER + campus-location list + regex durations")
             k_col, e_col = st.columns(2)
             with k_col:
                 st.markdown("#### Extracted Keywords")
@@ -1118,6 +1122,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                     st.info("No specific entities or campus locations identified.")
 
         with tab4:
+            st.caption("Technique: Sentence-BERT cosine similarity")
             st.markdown("#### Semantic Reference Matches (Sentence-BERT)")
             sem_matches = result.get("semantic_similar_complaints", [])
             if sem_matches:
@@ -1201,14 +1206,283 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
 
 # =====================================================
+# NLP PIPELINE INTERACTIVE DEMO (PUBLIC)
+# =====================================================
+
+elif page == "NLP Pipeline":
+
+    st.markdown(
+        '<div class="page-heading">NLP Pipeline Demo</div>',
+        unsafe_allow_html=True
+    )
+    st.markdown(
+        '<div class="page-subtitle">Interactive walkthrough of the 7-stage Natural Language Processing pipeline.</div>',
+        unsafe_allow_html=True
+    )
+
+    demo_sample_text = (
+        "The Wi-Fi in C block has been down for 3 days and it is affecting our exam preparation."
+    )
+
+    with st.container(border=True):
+        input_text = st.text_area(
+            "Complaint Text to Process",
+            value=demo_sample_text,
+            height=110,
+        )
+        run_demo = st.button("Run pipeline", type="primary", key="nlp_pipeline_run_btn")
+
+    if run_demo:
+        cleaned_text = input_text.strip()
+        if len(cleaned_text) < 10:
+            st.warning("Please enter at least 10 characters to analyze.")
+        else:
+            try:
+                with st.spinner("Processing complaint through NLP stages..."):
+                    import spacy
+                    from nlp_pipeline import (
+                        nlp as spacy_nlp,
+                        tfidf_vectorizer as live_tfidf,
+                        process_complaint as run_process_complaint,
+                    )
+                    from edit_distance import suggest_corrections
+
+                    pipeline_res = run_process_complaint(cleaned_text)
+                    st.session_state["nlp_demo_results"] = pipeline_res
+                    st.session_state["nlp_demo_analyzed_text"] = cleaned_text
+            except Exception as ex:
+                st.error(f"Error executing NLP pipeline: {ex}")
+
+    if "nlp_demo_results" in st.session_state:
+        pipeline_res = st.session_state["nlp_demo_results"]
+        cleaned_text = st.session_state.get("nlp_demo_analyzed_text", demo_sample_text)
+
+        st.write("")
+        demo_tabs = st.tabs([
+            "0. Spelling Check",
+            "1. Tokenization",
+            "2. POS Tagging",
+            "3. Named Entities",
+            "4. TF-IDF",
+            "5. Semantic Similarity",
+            "6. Classification",
+            "7. Sentiment & Emotion"
+        ])
+
+        # STAGE 0: Spelling check
+        with demo_tabs[0]:
+            st.caption("Syllabus: Module 1 - Foundations & Minimum Edit Distance")
+            st.markdown("#### Spelling Verification (Levenshtein Distance)")
+            # Known vocabulary: TF-IDF feature vocabulary + campus locations
+            known_loc_words = {
+                w.lower() for loc in [
+                    "Block", "Library", "Hostel", "Gate", "Admin", "Academic",
+                    "Auditorium", "Cafeteria", "Parking", "Lab", "Ground", "Mess"
+                ] for w in loc.split()
+            }
+            tfidf_vocab = set(live_tfidf.vocabulary_.keys()) if hasattr(live_tfidf, "vocabulary_") and live_tfidf.vocabulary_ else set()
+            combined_vocab = sorted(list(tfidf_vocab | known_loc_words))
+
+            raw_tokens = re.findall(r"\b[A-Za-z]+\b", cleaned_text)
+            spelling_rows = []
+            for tok in raw_tokens:
+                if len(tok) < 4 or tok.isdigit():
+                    continue
+                t_lower = tok.lower()
+                if t_lower not in combined_vocab:
+                    corrections = suggest_corrections(t_lower, combined_vocab, max_distance=2)
+                    top_suggs = ", ".join([f"`{c}` (dist={d})" for c, d in corrections[:3]]) if corrections else "None within distance 2"
+                    spelling_rows.append({"Token": tok, "Status": "Unknown", "Suggestions": top_suggs})
+
+            if spelling_rows:
+                st.dataframe(pd.DataFrame(spelling_rows), use_container_width=True, hide_index=True)
+            else:
+                st.success("No unknown words detected.")
+
+        # STAGE 1: Tokenization and normalization
+        with demo_tabs[1]:
+            st.caption("Syllabus: Module 1 - Tokenization, Stop Words, and Lemmatization")
+            st.markdown("#### Tokenization & Normalization")
+            if spacy_nlp:
+                doc = spacy_nlp(cleaned_text)
+                token_data = [
+                    {
+                        "Token": token.text,
+                        "Lowercase": token.text.lower(),
+                        "Stop word?": "Yes" if token.is_stop else "No",
+                        "Lemma": token.lemma_
+                    }
+                    for token in doc if not token.is_space
+                ]
+                st.dataframe(pd.DataFrame(token_data), use_container_width=True, hide_index=True)
+            else:
+                words = re.findall(r"\b\w+\b", cleaned_text)
+                st.dataframe(pd.DataFrame([{"Token": w, "Lowercase": w.lower()} for w in words]), use_container_width=True, hide_index=True)
+
+        # STAGE 2: POS Tagging
+        with demo_tabs[2]:
+            st.caption("Syllabus: Module 2 - Part-of-Speech Tagging")
+            st.markdown("#### Part-of-Speech Tagging")
+            if spacy_nlp:
+                doc = spacy_nlp(cleaned_text)
+                pos_data = [
+                    {
+                        "Token": token.text,
+                        "POS (Universal)": token.pos_,
+                        "Fine-grained Tag": token.tag_,
+                        "Explanation": spacy.explain(token.tag_) or ""
+                    }
+                    for token in doc if not token.is_space
+                ]
+                st.dataframe(pd.DataFrame(pos_data), use_container_width=True, hide_index=True)
+            else:
+                st.info("spaCy language model not available for POS tagging.")
+
+        # STAGE 3: Named Entities
+        with demo_tabs[3]:
+            st.caption("Syllabus: Module 2 - Information Extraction & Named Entity Recognition")
+            st.markdown("#### Entity Extraction")
+            rendered_displacy = False
+            if spacy_nlp:
+                doc = spacy_nlp(cleaned_text)
+                if doc.ents:
+                    try:
+                        html_displacy = spacy.displacy.render(doc, style="ent", page=False)
+                        st.components.v1.html(
+                            f"<div style='font-family:DM Sans, sans-serif; padding:10px; background:#FFFFFF; border-radius:8px;'>{html_displacy}</div>",
+                            height=130,
+                            scrolling=True
+                        )
+                        rendered_displacy = True
+                    except Exception:
+                        rendered_displacy = False
+
+            entities_list = pipeline_res.get("entities", [])
+            if entities_list:
+                st.dataframe(pd.DataFrame(entities_list), use_container_width=True, hide_index=True)
+            elif not rendered_displacy:
+                st.info("No specific entities or campus locations identified in text.")
+
+        # STAGE 4: TF-IDF
+        with demo_tabs[4]:
+            st.caption("Syllabus: Module 3 - Vector Semantics & TF-IDF Weighting")
+            st.markdown("#### Top TF-IDF Weighted Terms")
+            try:
+                tfidf_vec = live_tfidf.transform([cleaned_text])
+                feature_names = live_tfidf.get_feature_names_out()
+                tfidf_scores = tfidf_vec.toarray()[0]
+                top_indices = tfidf_scores.argsort()[::-1]
+                top_terms = [
+                    {"Term": feature_names[idx], "TF-IDF Weight": float(tfidf_scores[idx])}
+                    for idx in top_indices if tfidf_scores[idx] > 0
+                ][:10]
+                if top_terms:
+                    top_terms_df = pd.DataFrame(top_terms)
+                    st.dataframe(top_terms_df, use_container_width=True, hide_index=True)
+                    st.bar_chart(top_terms_df.set_index("Term")["TF-IDF Weight"], height=220)
+                else:
+                    st.info("None of the words in the text appear in the TF-IDF feature vocabulary.")
+            except Exception as ex:
+                st.error(f"Error computing TF-IDF terms: {ex}")
+
+        # STAGE 5: Semantic similarity
+        with demo_tabs[5]:
+            st.caption("Syllabus: Module 3 - Embeddings & Cosine Similarity")
+            st.markdown("#### Semantic & Lexical Nearest Neighbors")
+            col_sem, col_lex = st.columns(2)
+            with col_sem:
+                st.markdown("**Sentence-BERT Cosine Nearest 3**")
+                sem_matches = pipeline_res.get("semantic_similar_complaints", [])[:3]
+                if sem_matches:
+                    for idx, m in enumerate(sem_matches, 1):
+                        with st.container(border=True):
+                            st.markdown(f"**Match #{idx}** · {m['similarity']:.1f}% similarity")
+                            st.write(m.get("complaint", ""))
+                            st.caption(f"Dept: {m.get('department')} · Urgency: {m.get('urgency')}")
+                else:
+                    st.info("No semantic reference matches found.")
+            with col_lex:
+                st.markdown("**TF-IDF Cosine Nearest 3**")
+                tfidf_matches = pipeline_res.get("tfidf_similar_complaints", [])[:3]
+                if tfidf_matches:
+                    for idx, m in enumerate(tfidf_matches, 1):
+                        with st.container(border=True):
+                            st.markdown(f"**Match #{idx}** · {m['similarity']:.1f}% similarity")
+                            st.write(m.get("complaint", ""))
+                            st.caption(f"Dept: {m.get('department')} · Urgency: {m.get('urgency')}")
+                else:
+                    st.info("No TF-IDF reference matches found.")
+
+        # STAGE 6: Classification
+        with demo_tabs[6]:
+            st.caption("Syllabus: Module 5 - Text Classification (TF-IDF 1-2-grams + Logistic Regression)")
+            st.markdown("#### Department & Urgency Probabilities")
+            col_d_prob, col_u_prob = st.columns(2)
+            with col_d_prob:
+                st.markdown("**Department Probabilities (Top 5)**")
+                dept_preds = pipeline_res.get("department_predictions", [])[:5]
+                if dept_preds:
+                    dept_chart_df = pd.DataFrame(dept_preds)
+                    dept_chart_df["Score (%)"] = dept_chart_df["confidence"].astype(float)
+                    dept_chart_df.loc[dept_chart_df["Score (%)"] <= 1, "Score (%)"] *= 100
+                    st.bar_chart(dept_chart_df.set_index("department")["Score (%)"], height=220)
+                    top_conf = dept_chart_df.iloc[0]["Score (%)"]
+                    if top_conf < 50.0:
+                        st.warning(f"⚠️ Low confidence notice: Top department confidence ({top_conf:.1f}%) is below 50%. Manual review recommended.")
+            with col_u_prob:
+                st.markdown("**Urgency Probabilities**")
+                urg_obj = pipeline_res.get("urgency", {})
+                if "probabilities" in urg_obj:
+                    urg_chart_df = pd.DataFrame(
+                        list(urg_obj["probabilities"].items()),
+                        columns=["Urgency", "Probability (%)"]
+                    )
+                    urg_chart_df["Probability (%)"] = urg_chart_df["Probability (%)"].astype(float)
+                    urg_chart_df.loc[urg_chart_df["Probability (%)"] <= 1, "Probability (%)"] *= 100
+                    st.bar_chart(urg_chart_df.set_index("Urgency")["Probability (%)"], height=220)
+
+        # STAGE 7: Sentiment and emotion
+        with demo_tabs[7]:
+            st.caption("Syllabus: Modules 4 & 5 - Transformers & Sentiment Analysis")
+            st.markdown("#### Tone and Affect Detection")
+            col_sent_hf, col_emo_lex = st.columns(2)
+            with col_sent_hf:
+                st.markdown("**Sentiment Classification**")
+                st.caption("cardiffnlp/twitter-roberta-base-sentiment-latest (Hugging Face pipeline, inference only)")
+                sent_obj = pipeline_res.get("sentiment", {})
+                s_label = sent_obj.get("sentiment", "Neutral")
+                s_conf = sent_obj.get("confidence", 0)
+                st.metric("Detected Sentiment", s_label, f"Confidence: {float(s_conf):.0f}%")
+            with col_emo_lex:
+                st.markdown("**Emotion Detection**")
+                st.caption("Lexicon-based emotion cues with negation handling")
+                emo_obj = pipeline_res.get("emotion", {})
+                st.metric("Detected Emotion", emo_obj.get("emotion", "Neutral"))
+                if emo_obj.get("cues"):
+                    st.caption("Matched wording: " + ", ".join([f"`{c}`" for c in emo_obj["cues"]]))
+                else:
+                    st.caption("No emotion keywords triggered.")
+
+    # Responsible AI notes
+    st.write("")
+    with st.expander("Responsible AI notes"):
+        st.markdown("""
+- **Data Privacy & Storage:** Student complaints may contain sensitive personal or campus situation information. Complaints are stored locally in the database and routed to appropriate department staff.
+- **Probabilistic Outputs:** Model classifications (department, urgency, sentiment) are probabilistic estimates. Low-confidence predictions (< 55% or priority High/Critical) are flagged for human review.
+- **Model Bias & Generalization:** The classifiers are trained on curated institutional complaint datasets. They may not cover all slang, multilingual expressions, or edge situations.
+- **Human-in-the-Loop Governance:** Autonomous punitive or irreversible actions should never be automated solely from NLP scores; campus administrative staff must make all final operational decisions.
+""")
+
+
+# =====================================================
 # COMPLAINT MANAGEMENT
 # =====================================================
 
 elif page == "Complaint Management":
 
     st.markdown(
-        '<div class="page-heading">Complaint Management</div>',
-        unsafe_allow_html=True
+    '<div class="page-heading">Complaint Management</div>',
+    unsafe_allow_html=True
     )
 
     st.markdown(
@@ -1722,6 +1996,78 @@ elif page == "N-gram Analysis":
             st.dataframe(ngram_df, use_container_width=True, hide_index=True)
         else:
             st.info("No n‑grams could be extracted.")
+
+        st.markdown("---")
+        st.markdown("### N-gram language model")
+        st.caption("Module 2: N-gram Language Modeling & Smoothing")
+
+        if len(texts) < 10:
+            st.info("At least 10 complaints are required to train the language model and calculate held-out perplexity.")
+        else:
+            import random
+            from ngram_lm import BigramLanguageModel
+
+            smoothing_choice = st.selectbox(
+                "Smoothing method",
+                ["None (Maximum Likelihood)", "Laplace (Add-1)", "Add-k"],
+                index=1
+            )
+            k_val = 1.0
+            if smoothing_choice == "Add-k":
+                k_val = st.slider("Smoothing parameter k", min_value=0.01, max_value=1.0, value=0.1, step=0.01)
+            elif smoothing_choice == "None (Maximum Likelihood)":
+                k_val = 0.0
+
+            smoothing_key = "laplace" if "Laplace" in smoothing_choice else ("add-k" if "Add-k" in smoothing_choice else "none")
+            active_model = BigramLanguageModel(smoothing=smoothing_key, k=k_val)
+            active_model.train(texts)
+
+            pred_col1, pred_col2 = st.columns([1, 1])
+            with pred_col1:
+                st.markdown("#### Next-word suggestions")
+                prev_word_input = st.text_input("Enter previous word", value="the")
+                if prev_word_input.strip():
+                    candidates = active_model.next_word_candidates(prev_word_input.strip(), top_n=5)
+                    if candidates:
+                        cand_df = pd.DataFrame(
+                            [{"Next Word": w, "P(w | prev)": f"{p:.4f}", "Probability": p} for w, p in candidates]
+                        )
+                        st.dataframe(cand_df[["Next Word", "P(w | prev)"]], use_container_width=True, hide_index=True)
+                        st.bar_chart(cand_df.set_index("Next Word")["Probability"], height=180)
+                    else:
+                        st.info(f"No suggestions found for '{prev_word_input}'.")
+
+            with pred_col2:
+                st.markdown("#### Perplexity evaluation (80/20 train/held-out split)")
+                # Deterministic split with fixed seed
+                seeded_texts = list(texts)
+                rng = random.Random(42)
+                rng.shuffle(seeded_texts)
+                split_idx = int(len(seeded_texts) * 0.8)
+                train_texts = seeded_texts[:split_idx]
+                test_texts = seeded_texts[split_idx:]
+
+                eval_models = [
+                    ("None (Unsmoothed)", BigramLanguageModel(smoothing="none")),
+                    ("Laplace (Add-1)", BigramLanguageModel(smoothing="laplace")),
+                    (f"Add-k (k={k_val:.2f})", BigramLanguageModel(smoothing="add-k", k=k_val)),
+                ]
+
+                ppl_rows = []
+                for label, m in eval_models:
+                    m.train(train_texts)
+                    ppl = m.perplexity(test_texts)
+                    if ppl is None or math.isinf(ppl):
+                        display_ppl = "infinite (unseen bigrams)"
+                    else:
+                        display_ppl = f"{ppl:.2f}"
+                    ppl_rows.append({"Smoothing Method": label, "Perplexity": display_ppl})
+
+                st.dataframe(pd.DataFrame(ppl_rows), use_container_width=True, hide_index=True)
+                st.caption(
+                    f"Evaluated on {len(test_texts)} held-out complaints ({len(train_texts)} train complaints). "
+                    "Lower perplexity indicates better predictive generalization."
+                )
 
 # =====================================================
 # FOOTER
