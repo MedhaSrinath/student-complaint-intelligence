@@ -102,6 +102,9 @@ Recurring Issue: Block C Wi-Fi
    Infrastructure = "infrastructure-dept@example.com"
    Technical = "technical-dept@example.com"
    Maintenance = "maintenance-dept@example.com"
+
+   [admin]
+   password = "choose-a-strong-password"
    ```
 
 ## Run
@@ -134,4 +137,12 @@ student-complaint-intelligence/
 ```
 
 > **Datasets note:** Raw datasets are not stored in the repository. `data/processed/` holds the cleaned versions used by the experiments (see `data/processed/DATASET_MANIFEST.md` for the original dataset sources). To re-run `scripts/clean_and_prepare_datasets.py`, place the raw files in `data/raw/` locally first.
+
+## Known Limitations
+
+- The lift/elevator → `Maintenance` routing rule is inactive with the current department model because that model does not have a `Maintenance` class.
+- Department predictions often have low confidence on natural sentences.
+- Complaints are stored in `campuspulse.db` (SQLite), which is lost on hosts with ephemeral/temporary disks; deployment requires a persistent database.
+- The `+1` endorsement guard is limited per browser session only and is not cross-session abuse protection.
+
 

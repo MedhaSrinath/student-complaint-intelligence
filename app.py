@@ -3,11 +3,15 @@ from sklearn.feature_extraction.text import CountVectorizer
 import pandas as pd
 import json
 import html
+import hmac
+import time
 from datetime import datetime
 import re
+import sqlite3
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 from complaint_database import (
+    DATABASE,
     add_complaint_support,
     create_database,
     get_all_complaints,
@@ -22,7 +26,7 @@ from email_utils import send_complaint_notification
 # =====================================================
 
 st.set_page_config(
-    page_title="CampusPulse | Admin Dashboard",
+    page_title="CampusPulse",
     page_icon="🎓",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -84,6 +88,13 @@ st.markdown("""
 
 [data-testid="stSidebar"] .stRadio label:hover {
     background: rgba(255,255,255,0.10);
+}
+
+[data-testid="stSidebar"] .stButton button,
+[data-testid="stSidebar"] .stButton button *,
+[data-testid="stSidebar"] input,
+[data-testid="stSidebar"] [data-baseweb="select"] * {
+    color: #26334D;
 }
 
 .block-container {
@@ -383,6 +394,26 @@ def get_department(value):
     return "Unassigned"
 
 
+def finalize_submission(pending_submission):
+    # Record timestamp to slow repeat submissions within one browser session (not real rate limiting)
+    st.session_state["last_submit_time"] = time.time()
+    complaint_id = save_complaint(
+        pending_submission["text"],
+        pending_submission["result"],
+    )
+    email_sent = send_complaint_notification(
+        complaint_id,
+        pending_submission["text"],
+        pending_submission["result"],
+    )
+    st.session_state["last_submission"] = {
+        "id": complaint_id,
+        "email_sent": email_sent,
+        **pending_submission,
+    }
+    del st.session_state["pending_submission"]
+
+
 def metric_card(label, value, icon, icon_bg, note):
     val_str = str(value)
     if len(val_str) > 10:
@@ -460,13 +491,15 @@ with st.sidebar:
     st.markdown('<div class="sidebar-section">SYSTEM</div>',
                 unsafe_allow_html=True)
 
-    st.markdown(
-        '<div class="sidebar-caption">NLP ENGINE ACTIVE</div>',
-        unsafe_allow_html=True
-    )
+    try:
+        with sqlite3.connect(DATABASE) as conn:
+            conn.execute("SELECT 1")
+        db_status_label = "DATABASE CONNECTED"
+    except Exception:
+        db_status_label = "DATABASE UNAVAILABLE"
 
     st.markdown(
-        '<div class="sidebar-caption">DATABASE CONNECTED</div>',
+        f'<div class="sidebar-caption">{db_status_label}</div>',
         unsafe_allow_html=True
     )
 
@@ -477,9 +510,36 @@ with st.sidebar:
         unsafe_allow_html=True
     )
 
+    if st.session_state.get("is_admin", False):
+        if st.button("Log out", key="admin_logout_button", use_container_width=True):
+            st.session_state["is_admin"] = False
+            st.rerun()
 
 
+public_pages = {"Submit & Analyze", "Submit Complaint"}
+if page not in public_pages and not st.session_state.get("is_admin", False):
+    with st.container(border=True):
+        st.subheader("Admin login")
+        try:
+            configured_password = st.secrets["admin"]["password"]
+        except Exception:
+            configured_password = None
 
+        if not configured_password:
+            st.error("Admin password is not configured in secrets. Admin pages are locked.")
+        else:
+            entered_password = st.text_input(
+                "Password",
+                type="password",
+                key="admin_password_input",
+            )
+            if st.button("Log in", type="primary", key="admin_login_button"):
+                if hmac.compare_digest(entered_password, str(configured_password)):
+                    st.session_state["is_admin"] = True
+                    st.rerun()
+                else:
+                    st.error("Incorrect password.")
+    st.stop()
 
 
 # =====================================================
@@ -681,7 +741,13 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
     if submitted:
 
-        if len(complaint_text.strip()) < 10:
+        # Session-level cooldown only: slows repeated clicks within one browser session, not real rate limiting.
+        last_submit_time = st.session_state.get("last_submit_time", 0)
+        time_since_submit = time.time() - last_submit_time
+        if time_since_submit < 30:
+            remaining = int(30 - time_since_submit) + 1
+            st.warning(f"Please wait {remaining} seconds before submitting another complaint.")
+        elif len(complaint_text.strip()) < 10:
 
             st.warning("Please enter a more detailed complaint (at least 10 characters).")
 
@@ -700,7 +766,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                     result["submitted_complaint_matches"] = (
                         find_similar_submitted_complaints(
                             complaint_text.strip(),
-                            complaints,
+                            [c for c in complaints if c.get("status") != "Resolved"],
                         )
                     )
 
@@ -740,15 +806,20 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                         st.caption(f"Current Status: **{match['status']}**")
                     with col_btn:
                         st.write("")
+                        # Session-level guard only: stops repeat clicks within one browser session, not real abuse protection.
+                        supported_ids = st.session_state.setdefault("supported_ids", set())
+                        already_supported = int(match["id"]) in supported_ids
                         if st.button(
-                            "👍 +1 This Issue",
+                            "Already endorsed" if already_supported else "👍 +1 This Issue",
                             key=f"support_match_{match['id']}",
                             type="primary",
                             use_container_width=True,
+                            disabled=already_supported,
                             help="Endorse this existing complaint instead of filing a duplicate ticket."
                         ):
                             try:
                                 add_complaint_support(int(match["id"]))
+                                supported_ids.add(int(match["id"]))
                                 st.session_state["just_supported_id"] = match["id"]
                                 del st.session_state["pending_submission"]
                                 st.rerun()
@@ -764,29 +835,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 key="submit_after_duplicate_check",
                 use_container_width=True
             ):
-                complaint_id = save_complaint(
-                    pending_submission["text"],
-                    pending_submission["result"],
-                )
-
-                email_sent = send_complaint_notification(
-                    complaint_id,
-                    pending_submission["text"],
-                    pending_submission["result"],
-                )
-
-
-
-
-
-                st.session_state["last_submission"] = {
-                    "id": complaint_id,
-                    **pending_submission,
-                }
-                del st.session_state["pending_submission"]
-                st.success(
-                    f"Complaint CP-{complaint_id:04d} submitted successfully!"
-                )
+                finalize_submission(pending_submission)
                 st.rerun()
 
             if cancel_col.button(
@@ -797,23 +846,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 del st.session_state["pending_submission"]
                 st.rerun()
         else:
-            complaint_id = save_complaint(
-                pending_submission["text"],
-                pending_submission["result"],
-            )
-            email_sent = send_complaint_notification(
-                complaint_id,
-                pending_submission["text"],
-                pending_submission["result"],
-            )
-            st.session_state["last_submission"] = {
-                "id": complaint_id,
-                **pending_submission,
-            }
-            del st.session_state["pending_submission"]
-            st.success(
-                f"Complaint CP-{complaint_id:04d} submitted successfully!"
-            )
+            finalize_submission(pending_submission)
             st.rerun()
 
     submission = (
@@ -827,6 +860,12 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
         result = submission["result"]
 
         st.divider()
+
+        st.success(f"Complaint CP-{submission['id']:04d} submitted successfully!")
+        if not submission.get("email_sent"):
+            st.warning(
+                "Complaint saved, but the notification email to the department could not be sent."
+            )
 
         col_title, col_reset = st.columns([0.75, 0.25])
         with col_title:
@@ -1145,11 +1184,11 @@ elif page == "Complaint Management":
         if search:
             filtered = filtered[
                 filtered["complaint_text"].fillna("").str.contains(
-                    search, case=False, na=False
+                    search, case=False, na=False, regex=False
                 )
                 |
                 filtered["id"].astype(str).str.contains(
-                    search, case=False, na=False
+                    search, case=False, na=False, regex=False
                 )
             ]
 
@@ -1175,11 +1214,25 @@ elif page == "Complaint Management":
                 filtered["sentiment"] == selected_sentiment
             ]
 
+        current_filters = (
+            search,
+            selected_department,
+            selected_priority,
+            selected_status,
+            selected_sentiment,
+        )
+        if st.session_state.get("mgmt_filters") != current_filters:
+            st.session_state["mgmt_filters"] = current_filters
+            st.session_state["mgmt_visible"] = 25
+
+        visible = st.session_state.get("mgmt_visible", 25)
+        shown = min(len(filtered), visible)
+
         st.caption(
-            f"Showing {len(filtered)} of {len(df)} complaints"
+            f"Showing {shown} of {len(filtered)} matching complaints ({len(df)} total)"
         )
 
-        for _, complaint in filtered.iterrows():
+        for _, complaint in filtered.head(visible).iterrows():
 
             with st.expander(
                 f"Complaint #{complaint['id']} | "
@@ -1246,6 +1299,11 @@ elif page == "Complaint Management":
                         st.rerun()
                     else:
                         st.error("Could not update the complaint.")
+
+        if len(filtered) > visible:
+            if st.button("Show 25 more", key="mgmt_show_more"):
+                st.session_state["mgmt_visible"] = visible + 25
+                st.rerun()
 
 
 
