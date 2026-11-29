@@ -74,6 +74,10 @@ time_sensitive_keywords = [
     "time sensitive", "emergency"
 ]
 
+
+def has_keyword(text, keywords):
+    return any(re.search(rf"\b{re.escape(k)}\b", text, re.IGNORECASE) for k in keywords)
+
 campus_locations = [
     "Block A", "Block B", "Block C", "Block D",
     "Block E", "Library", "Main Gate", "Admin Block",
@@ -88,19 +92,6 @@ def classify_department(text):
     # Transform raw text into the feature space expected by the model
     X = department_vectorizer.transform([text])
     probabilities = department_model.predict_proba(X)[0]
-    classes = department_model.classes_
-
-    predictions = [
-        {
-            "department": classes[i],
-            "confidence": round(probabilities[i] * 100, 2)
-        }
-        for i in probabilities.argsort()[::-1]
-    ]
-
-    return rank_department_predictions(text, predictions)
-
-    probabilities = department_model.predict_proba([text])[0]
     classes = department_model.classes_
 
     predictions = [
@@ -307,15 +298,9 @@ def calculate_priority(text, urgency_result):
         for label in base_scores
     )
 
-    critical = any(
-        keyword in text.lower()
-        for keyword in critical_keywords
-    )
+    critical = has_keyword(text, critical_keywords)
 
-    time_sensitive = any(
-        keyword in text.lower()
-        for keyword in time_sensitive_keywords
-    )
+    time_sensitive = has_keyword(text, time_sensitive_keywords)
 
     if time_sensitive:
         score += 10
@@ -335,7 +320,7 @@ def calculate_priority(text, urgency_result):
         "score": score,
         "priority": priority,
         "critical_indicator": critical,
-        "t  ime_sensitive": time_sensitive,
+        "time_sensitive": time_sensitive,
         "needs_human_review": (
             priority in ["Critical", "High"]
             or urgency_result["confidence"] < 55

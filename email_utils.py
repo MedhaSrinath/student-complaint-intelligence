@@ -36,7 +36,7 @@ def send_email(recipient: str, subject: str, body: str) -> bool:
 
     try:
         # Connect to Gmail's SMTP server with STARTTLS.
-        with smtplib.SMTP("smtp.gmail.com", 587) as server:
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=10) as server:
             server.ehlo()
             server.starttls()
             server.ehlo()
