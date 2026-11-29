@@ -82,12 +82,26 @@ st.markdown("""
 }
 
 [data-testid="stSidebar"] .stRadio label {
-    padding: 8px 10px;
+    padding: 8px 12px;
     border-radius: 8px;
+    border-left: 3px solid transparent;
+    transition: all 0.15s ease-in-out;
 }
 
 [data-testid="stSidebar"] .stRadio label:hover {
     background: rgba(255,255,255,0.10);
+}
+
+/* Hide radio circle marker in sidebar */
+[data-testid="stSidebar"] .stRadio [data-testid="stWidgetLabel"] + div label > div:first-child,
+[data-testid="stSidebar"] .stRadio [role="radiogroup"] label > div:first-child {
+    display: none !important;
+}
+
+/* Highlight selected radio item */
+[data-testid="stSidebar"] .stRadio label:has(input:checked) {
+    background: rgba(255, 255, 255, 0.14) !important;
+    border-left: 3px solid #E8C96B !important;
 }
 
 [data-testid="stSidebar"] .stButton button,
@@ -474,15 +488,34 @@ with st.sidebar:
     st.markdown('<div class="sidebar-section">WORKSPACE</div>',
                 unsafe_allow_html=True)
 
-    page = st.radio(
-        "Navigation",
-        [
+    is_admin = st.session_state.get("is_admin", False)
+    if is_admin:
+        nav_options = [
             "Dashboard",
-            "Submit & Analyze",
             "Complaint Management",
             "Reports",
-            "N-gram Analysis"
-        ],
+            "N-gram Analysis",
+            "Submit Complaint",
+        ]
+    else:
+        nav_options = [
+            "Submit Complaint",
+            "Admin Login",
+        ]
+
+    # Target page requested via session_state (e.g. after login or logout)
+    target_page = st.session_state.pop("nav_target", None)
+    if target_page and target_page in nav_options:
+        default_index = nav_options.index(target_page)
+    else:
+        current_page = st.session_state.get("nav_page", nav_options[0])
+        default_index = nav_options.index(current_page) if current_page in nav_options else 0
+
+    page = st.radio(
+        "Navigation",
+        nav_options,
+        index=default_index,
+        key="nav_page",
         label_visibility="collapsed"
     )
 
@@ -510,13 +543,48 @@ with st.sidebar:
         unsafe_allow_html=True
     )
 
-    if st.session_state.get("is_admin", False):
+    if is_admin:
         if st.button("Log out", key="admin_logout_button", use_container_width=True):
             st.session_state["is_admin"] = False
+            st.session_state["nav_target"] = "Submit Complaint"
             st.rerun()
 
 
-public_pages = {"Submit & Analyze", "Submit Complaint"}
+# Admin Login standalone page
+if page == "Admin Login":
+    st.markdown(
+        '<div class="page-heading">Admin Login</div>',
+        unsafe_allow_html=True
+    )
+    st.markdown(
+        '<div class="page-subtitle">Sign in to access admin workspace and reports.</div>',
+        unsafe_allow_html=True
+    )
+    with st.container(border=True):
+        try:
+            configured_password = st.secrets["admin"]["password"]
+        except Exception:
+            configured_password = None
+
+        if not configured_password:
+            st.error("Admin password is not configured in secrets. Admin pages are locked.")
+        else:
+            entered_password = st.text_input(
+                "Password",
+                type="password",
+                key="admin_page_password_input",
+            )
+            if st.button("Log in", type="primary", key="admin_page_login_button"):
+                if hmac.compare_digest(entered_password, str(configured_password)):
+                    st.session_state["is_admin"] = True
+                    st.session_state["nav_target"] = "Dashboard"
+                    st.rerun()
+                else:
+                    st.error("Incorrect password.")
+    st.stop()
+
+# Safety gate for direct URL/state access
+public_pages = {"Submit & Analyze", "Submit Complaint", "Admin Login"}
 if page not in public_pages and not st.session_state.get("is_admin", False):
     with st.container(border=True):
         st.subheader("Admin login")
@@ -536,6 +604,7 @@ if page not in public_pages and not st.session_state.get("is_admin", False):
             if st.button("Log in", type="primary", key="admin_login_button"):
                 if hmac.compare_digest(entered_password, str(configured_password)):
                     st.session_state["is_admin"] = True
+                    st.session_state["nav_target"] = "Dashboard"
                     st.rerun()
                 else:
                     st.error("Incorrect password.")
@@ -724,7 +793,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
         st.markdown("### Complaint Submission")
 
-        with st.form("complaint_form"):
+        with st.form("complaint_form", border=False):
 
             complaint_text = st.text_area(
                 "Describe your complaint",
@@ -1088,30 +1157,43 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                     vectorizer,
                 )
                 if recurring_groups:
-                    for group in recurring_groups:
-                        with st.container(border=True):
-                            st.markdown(
-                                f"**{group['topic_label']}** — "
-                                f"*{group['count']} report(s)*"
-                            )
-                            representative = group["complaints"][0]
-                            st.write(representative["complaint"])
-                            st.caption(
-                                f"Status: **{representative['status']}** · "
-                                f"{representative['support_count']} "
-                                "additional +1 report(s)"
-                            )
-                            if st.button(
-                                "👍 +1 I'm affected too",
-                                key=f"rec_support_{representative['id']}"
-                            ):
-                                add_complaint_support(
-                                    int(representative["id"])
+                    recurring_groups = sorted(
+                        recurring_groups,
+                        key=lambda g: g.get("count", 0),
+                        reverse=True
+                    )
+                    rec_limit = st.session_state.get("rec_groups_limit", 10)
+                    with st.container(height=460):
+                        for group in recurring_groups[:rec_limit]:
+                            with st.container(border=True):
+                                st.markdown(
+                                    f"**{group['topic_label']}** — "
+                                    f"*{group['count']} report(s)*"
                                 )
-                                st.session_state["just_supported_id"] = (
-                                    representative["id"]
+                                representative = group["complaints"][0]
+                                st.write(representative["complaint"])
+                                st.caption(
+                                    f"Status: **{representative['status']}** · "
+                                    f"{representative['support_count']} "
+                                    "additional +1 report(s)"
                                 )
-                                st.rerun()
+                                supported_ids = st.session_state.setdefault("supported_ids", set())
+                                rep_id = int(representative["id"])
+                                already_supp = rep_id in supported_ids
+                                if st.button(
+                                    "Already endorsed" if already_supp else "👍 +1 I'm affected too",
+                                    key=f"rec_support_{representative['id']}",
+                                    disabled=already_supp,
+                                ):
+                                    add_complaint_support(rep_id)
+                                    supported_ids.add(rep_id)
+                                    st.session_state["just_supported_id"] = representative["id"]
+                                    st.rerun()
+
+                    if len(recurring_groups) > rec_limit:
+                        if st.button("Show 10 more", key="rec_show_more"):
+                            st.session_state["rec_groups_limit"] = rec_limit + 10
+                            st.rerun()
                 else:
                     st.info("No open recurring issue clusters found.")
         else:
@@ -1223,16 +1305,23 @@ elif page == "Complaint Management":
         )
         if st.session_state.get("mgmt_filters") != current_filters:
             st.session_state["mgmt_filters"] = current_filters
-            st.session_state["mgmt_visible"] = 25
+            st.session_state["mgmt_page"] = 1
 
-        visible = st.session_state.get("mgmt_visible", 25)
-        shown = min(len(filtered), visible)
+        PAGE_SIZE = 10
+        total_items = len(filtered)
+        total_pages = max(1, (total_items + PAGE_SIZE - 1) // PAGE_SIZE)
+        current_page_num = min(max(1, st.session_state.get("mgmt_page", 1)), total_pages)
+        st.session_state["mgmt_page"] = current_page_num
+
+        start_idx = (current_page_num - 1) * PAGE_SIZE
+        end_idx = min(start_idx + PAGE_SIZE, total_items)
+        page_items = filtered.iloc[start_idx:end_idx]
 
         st.caption(
-            f"Showing {shown} of {len(filtered)} matching complaints ({len(df)} total)"
+            f"Showing {len(page_items)} of {total_items} matching complaints ({len(df)} total)"
         )
 
-        for _, complaint in filtered.head(visible).iterrows():
+        for _, complaint in page_items.iterrows():
 
             with st.expander(
                 f"Complaint #{complaint['id']} | "
@@ -1300,10 +1389,22 @@ elif page == "Complaint Management":
                     else:
                         st.error("Could not update the complaint.")
 
-        if len(filtered) > visible:
-            if st.button("Show 25 more", key="mgmt_show_more"):
-                st.session_state["mgmt_visible"] = visible + 25
-                st.rerun()
+        if total_pages > 1:
+            st.write("")
+            col_prev, col_info, col_next = st.columns([1, 2, 1])
+            with col_prev:
+                if st.button("Previous", key="mgmt_prev_page", disabled=(current_page_num <= 1), use_container_width=True):
+                    st.session_state["mgmt_page"] = current_page_num - 1
+                    st.rerun()
+            with col_info:
+                st.markdown(
+                    f"<div style='text-align:center; padding-top:6px; font-weight:600;'>Page {current_page_num} of {total_pages}</div>",
+                    unsafe_allow_html=True
+                )
+            with col_next:
+                if st.button("Next", key="mgmt_next_page", disabled=(current_page_num >= total_pages), use_container_width=True):
+                    st.session_state["mgmt_page"] = current_page_num + 1
+                    st.rerun()
 
 
 
@@ -1383,64 +1484,67 @@ elif page == "Reports":
 
         st.divider()
 
-        # 2. EXECUTIVE BRIEFING BOX
-        st.markdown("### 📋 Executive Summary")
+        tab_overview, tab_depts, tab_emotions, tab_export = st.tabs([
+            "Overview",
+            "Departments",
+            "Emotions",
+            "Export",
+        ])
 
-        department_totals = (
-            df.assign(report_count=report_counts)
-            .groupby("department")["report_count"]
-            .sum()
-            .sort_values(ascending=False)
-        )
-        top_dept = department_totals.index[0] if not department_totals.empty else "N/A"
-        top_dept_count = int(department_totals.iloc[0]) if not department_totals.empty else 0
-        top_dept_pct = (top_dept_count / total * 100) if total else 0
+        with tab_overview:
+            st.markdown("### 📋 Executive Summary")
 
-        known_locations = [
-            "Block A", "Block B", "Block C", "Block D", "Block E", "Hostel",
-            "Girls Hostel", "Boys Hostel", "Library", "Cafeteria", "Mess",
-            "Auditorium", "Science Lab", "Computer Lab", "Parking Area", "Admin Block"
-        ]
-        location_counts = {}
-        for text, report_count in zip(
-            df["complaint_text"].fillna(""),
-            report_counts,
-        ):
-            for loc in known_locations:
-                if re.search(r"\b" + re.escape(loc) + r"\b", text, re.IGNORECASE):
-                    location_counts[loc] = (
-                        location_counts.get(loc, 0) + int(report_count)
-                    )
+            department_totals = (
+                df.assign(report_count=report_counts)
+                .groupby("department")["report_count"]
+                .sum()
+                .sort_values(ascending=False)
+            )
+            top_dept = department_totals.index[0] if not department_totals.empty else "N/A"
+            top_dept_count = int(department_totals.iloc[0]) if not department_totals.empty else 0
+            top_dept_pct = (top_dept_count / total * 100) if total else 0
 
-        top_location = max(location_counts, key=location_counts.get) if location_counts else None
-        top_location_hits = location_counts.get(top_location, 0) if top_location else 0
+            known_locations = [
+                "Block A", "Block B", "Block C", "Block D", "Block E", "Hostel",
+                "Girls Hostel", "Boys Hostel", "Library", "Cafeteria", "Mess",
+                "Auditorium", "Science Lab", "Computer Lab", "Parking Area", "Admin Block"
+            ]
+            location_counts = {}
+            for text, report_count in zip(
+                df["complaint_text"].fillna(""),
+                report_counts,
+            ):
+                for loc in known_locations:
+                    if re.search(r"\b" + re.escape(loc) + r"\b", text, re.IGNORECASE):
+                        location_counts[loc] = (
+                            location_counts.get(loc, 0) + int(report_count)
+                        )
 
-        crit_pending_depts = [str(d) for d in df[high_prio_mask]["department"].unique() if pd.notna(d)]
-        crit_pending_str = ", ".join(crit_pending_depts) if crit_pending_depts else "None"
+            top_location = max(location_counts, key=location_counts.get) if location_counts else None
+            top_location_hits = location_counts.get(top_location, 0) if top_location else 0
 
-        with st.container(border=True):
-            b1, b2 = st.columns(2)
-            with b1:
-                if critical_backlog > 0:
-                    st.markdown(f"🚨 **Urgent Backlog:** **{critical_backlog}** high-priority complaints pending in **{crit_pending_str}**.")
-                else:
-                    st.markdown("✅ **Priority Status:** No critical or high-priority complaints are currently pending.")
+            crit_pending_depts = [str(d) for d in df[high_prio_mask]["department"].unique() if pd.notna(d)]
+            crit_pending_str = ", ".join(crit_pending_depts) if crit_pending_depts else "None"
 
-                st.markdown(f"🏢 **Top Department:** **{top_dept}** represents **{top_dept_pct:.0f}%** of total volume ({top_dept_count} complaints).")
+            with st.container(border=True):
+                b1, b2 = st.columns(2)
+                with b1:
+                    if critical_backlog > 0:
+                        st.markdown(f"🚨 **Urgent Backlog:** **{critical_backlog}** high-priority complaints pending in **{crit_pending_str}**.")
+                    else:
+                        st.markdown("✅ **Priority Status:** No critical or high-priority complaints are currently pending.")
 
-            with b2:
-                if top_location:
-                    st.markdown(f"📍 **Infrastructure Hotspot:** **{top_location}** ({top_location_hits} incident reports recorded).")
-                else:
-                    st.markdown("📍 **Campus Distribution:** Reports currently span general services with no facility cluster.")
+                    st.markdown(f"🏢 **Top Department:** **{top_dept}** represents **{top_dept_pct:.0f}%** of total volume ({top_dept_count} complaints).")
 
-                st.markdown(f"⚡ **Throughput:** Campus-wide resolution sits at **{resolution_rate:.0f}%** ({resolved} closed, {pending} pending).")
+                with b2:
+                    if top_location:
+                        st.markdown(f"📍 **Infrastructure Hotspot:** **{top_location}** ({top_location_hits} incident reports recorded).")
+                    else:
+                        st.markdown("📍 **Campus Distribution:** Reports currently span general services with no facility cluster.")
 
-        st.divider()
+                    st.markdown(f"⚡ **Throughput:** Campus-wide resolution sits at **{resolution_rate:.0f}%** ({resolved} closed, {pending} pending).")
 
-        # 3. DEPARTMENT PERFORMANCE TABLE
-        st.markdown("### 🏢 Department Performance")
-
+        # Prepare department scorecard dataframe for Departments and Export tabs
         scorecard_rows = []
         for dept_name, group in df.groupby("department"):
             g_counts = 1 + group["support_count"].fillna(0).astype(int)
@@ -1471,30 +1575,27 @@ elif page == "Reports":
 
         scorecard_df = pd.DataFrame(scorecard_rows).sort_values("Total Complaints", ascending=False)
 
-        st.dataframe(
-            scorecard_df,
-            use_container_width=True,
-            hide_index=True
-        )
+        with tab_depts:
+            st.markdown("### 🏢 Department Performance")
+            st.dataframe(
+                scorecard_df,
+                use_container_width=True,
+                hide_index=True
+            )
 
-        st.divider()
-
-        # 4. VISUAL BREAKDOWN (PROPORTIONAL & COMPACT)
-        col_left, col_right = st.columns(2)
-
-        with col_left:
+            st.write("")
             with st.container(border=True):
                 st.markdown("**Resolution by Department**")
                 chart_data = scorecard_df.set_index("Department")[["Resolved", "Pending", "In Progress"]]
                 st.bar_chart(
                     chart_data,
                     color=["#28734A", "#B43F39", "#4164AD"],
-                    height=200
+                    height=260
                 )
 
-        with col_right:
+        with tab_emotions:
+            st.markdown("### 🎭 Reported Emotions")
             with st.container(border=True):
-                st.markdown("**Reported Emotions**")
                 if "emotion" in df.columns:
                     emotion_counts = (
                         df.assign(report_count=report_counts)
@@ -1511,7 +1612,7 @@ elif page == "Reports":
                         emotion_counts,
                         color="#E8C96B",
                         horizontal=True,
-                        height=200
+                        height=260
                     )
                 else:
                     st.info(
@@ -1520,13 +1621,11 @@ elif page == "Reports":
                         "new submissions will appear here."
                     )
 
-        st.divider()
+        with tab_export:
+            st.markdown("### 📥 Reports & Export")
 
-        # 5. EXPORT & EXECUTIVE BRIEFING
-        st.markdown("### 📥 Reports & Export")
-
-        current_date = datetime.now().strftime("%B %d, %Y")
-        executive_memo = f"""================================================================================
+            current_date = datetime.now().strftime("%B %d, %Y")
+            executive_memo = f"""================================================================================
 CAMPUSPULSE: EXECUTIVE COMPLAINT INTELLIGENCE REPORT
 Date: {current_date}
 ================================================================================
@@ -1541,14 +1640,14 @@ Date: {current_date}
 2. DEPARTMENT AUDIT
 --------------------------------------------------------------------------------
 """
-        for _, row in scorecard_df.iterrows():
-            executive_memo += (
-                f"- {row['Department']:<22} | Total: {row['Total Complaints']:<3} | "
-                f"Resolved: {row['Resolved']:<3} ({row['Resolution Rate']:<5}) | "
-                f"Pending: {row['Pending']:<3} | Status: {row['Status']}\n"
-            )
+            for _, row in scorecard_df.iterrows():
+                executive_memo += (
+                    f"- {row['Department']:<22} | Total: {row['Total Complaints']:<3} | "
+                    f"Resolved: {row['Resolved']:<3} ({row['Resolution Rate']:<5}) | "
+                    f"Pending: {row['Pending']:<3} | Status: {row['Status']}\n"
+                )
 
-        executive_memo += f"""
+            executive_memo += f"""
 3. RECOMMENDED ACTIONS
 --------------------------------------------------------------------------------
 - Address the {pending} pending issue(s), prioritizing any critical maintenance or safety items.
@@ -1559,41 +1658,41 @@ CONFIDENTIAL - CAMPUSPULSE GOVERNANCE REPORT
 ================================================================================
 """
 
-        exp1, exp2 = st.columns(2)
+            with st.expander("Preview Executive Briefing Memo", expanded=True):
+                st.text(executive_memo)
 
-        with exp1:
-            st.download_button(
-                "📄 Download Executive Briefing (.txt)",
-                data=executive_memo,
-                file_name=f"CampusPulse_Executive_Report_{datetime.now().strftime('%Y%m%d')}.txt",
-                mime="text/plain",
-                type="primary",
-                use_container_width=True
-            )
+            exp1, exp2 = st.columns(2)
 
-        with exp2:
-            export_df = df.drop(
-                columns=[
-                    "department_predictions",
-                    "keywords",
-                    "entities",
-                    "semantic_matches",
-                    "tfidf_matches"
-                ],
-                errors="ignore"
-            )
-            csv = export_df.to_csv(index=False).encode("utf-8")
+            with exp1:
+                st.download_button(
+                    "📄 Download Executive Briefing (.txt)",
+                    data=executive_memo,
+                    file_name=f"CampusPulse_Executive_Report_{datetime.now().strftime('%Y%m%d')}.txt",
+                    mime="text/plain",
+                    type="primary",
+                    use_container_width=True
+                )
 
-            st.download_button(
-                "📊 Download Complaint Data (CSV)",
-                data=csv,
-                file_name="campuspulse_complaints.csv",
-                mime="text/csv",
-                use_container_width=True
-            )
+            with exp2:
+                export_df = df.drop(
+                    columns=[
+                        "department_predictions",
+                        "keywords",
+                        "entities",
+                        "semantic_matches",
+                        "tfidf_matches"
+                    ],
+                    errors="ignore"
+                )
+                csv = export_df.to_csv(index=False).encode("utf-8")
 
-        with st.expander("Preview Executive Briefing Memo"):
-            st.text(executive_memo)
+                st.download_button(
+                    "📊 Download Complaint Data (CSV)",
+                    data=csv,
+                    file_name="campuspulse_complaints.csv",
+                    mime="text/csv",
+                    use_container_width=True
+                )
 
 elif page == "N-gram Analysis":
     st.markdown("""<div class='page-heading'>N‑gram Analysis</div>""", unsafe_allow_html=True)
