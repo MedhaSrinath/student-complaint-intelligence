@@ -81,3 +81,4 @@ if __name__ == "__main__":
         print("Type:", entity["type"])
         print("Meaning:", entity["description"])
         print("-" * 50)
+

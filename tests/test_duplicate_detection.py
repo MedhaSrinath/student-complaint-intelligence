@@ -5,7 +5,7 @@ from duplicate_detection import (
     find_recurring_complaint_groups,
     find_similar_submitted_complaints,
 )
-from evaluate_duplicate_detection import evaluate_thresholds
+from scripts.evaluate_duplicate_detection import evaluate_thresholds
 
 
 def build_vectorizer():
