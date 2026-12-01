@@ -1,12 +1,12 @@
 
 import pandas as pd
-import numpy as np
 import joblib
 import os
 os.makedirs("models", exist_ok=True)
 
-from sklearn.model_selection import train_test_split
 from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.pipeline import FeatureUnion
+from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.metrics import (
@@ -41,24 +41,53 @@ for target_name, y in targets.items():
     )
 
     model = Pipeline([
-        (
-            "tfidf",
-            TfidfVectorizer(
-                lowercase=True,
-                ngram_range=(1, 2),
-                min_df=2,
-                max_features=15000,
-                sublinear_tf=True
-            )
-        ),
+        ("features", FeatureUnion([
+            (
+                "word_tfidf",
+                TfidfVectorizer(
+                    lowercase=True,
+                    ngram_range=(1, 2),
+                    min_df=2,
+                    max_features=15000,
+                    sublinear_tf=True
+                )
+            ),
+            (
+                "char_tfidf",
+                TfidfVectorizer(
+                    lowercase=True,
+                    analyzer="char_wb",
+                    ngram_range=(3, 5),
+                    min_df=2,
+                    max_features=30000,
+                    sublinear_tf=True
+                )
+            ),
+        ])),
         (
             "classifier",
             LogisticRegression(
-                max_iter=2000,
+                C=2.0,
+                max_iter=3000,
                 random_state=42
             )
         )
     ])
+
+    cv_scores = cross_validate(
+        model,
+        X_train,
+        y_train,
+        cv=StratifiedKFold(n_splits=5, shuffle=True, random_state=42),
+        scoring={"accuracy": "accuracy", "macro_f1": "f1_macro"},
+        n_jobs=-1
+    )
+
+    print(
+        "5-fold CV on training split — "
+        f"accuracy: {cv_scores['test_accuracy'].mean() * 100:.2f}%, "
+        f"macro-F1: {cv_scores['test_macro_f1'].mean() * 100:.2f}%"
+    )
 
     model.fit(X_train, y_train)
 

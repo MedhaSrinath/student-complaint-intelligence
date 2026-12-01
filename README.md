@@ -96,12 +96,14 @@ Recurring Issue: Block C Wi-Fi
    app_password = "your-app-password"
 
    [departments]
-   Academic = "academic-dept@example.com"
-   Administrative = "admin-dept@example.com"
-   Finance = "finance-dept@example.com"
-   Infrastructure = "infrastructure-dept@example.com"
-   Technical = "technical-dept@example.com"
+   Academics = "academics-dept@example.com"
+   Administration = "administration-dept@example.com"
+   "Fees / Finance" = "finance-dept@example.com"
+   Hostels = "hostels-dept@example.com"
+   "IT Support" = "it-support-dept@example.com"
    Maintenance = "maintenance-dept@example.com"
+   "Security / Discipline" = "security-dept@example.com"
+   Transport = "transport-dept@example.com"
 
    [admin]
    password = "choose-a-strong-password"
@@ -154,13 +156,13 @@ student-complaint-intelligence/
 
 ## Limitations and Future Work
 
-- **Classical Classifiers:** Department and urgency classifiers rely on classical ML (TF-IDF 1-2 grams + Logistic Regression).
+- **Classical Classifiers:** Department and urgency classifiers use combined word-level (1-2 gram) and character-level (3-5 gram) TF-IDF features with Logistic Regression.
 - **Rule-based Logic:** Priority scoring and emotion detection use heuristic rule-based systems rather than end-to-end trained neural models.
 - **No Transformer Fine-Tuning:** Transformer models are utilized purely for inference (zero-shot/feature extraction); fine-tuning domain-specific language models is reserved for future iterations.
 - **Embeddings:** Dense representation utilizes Sentence-BERT; static word embedding baselines (Word2Vec / FastText) are not currently utilized in the live pipeline.
 - **In-Memory Search:** Semantic similarity search operates in-memory across tensors without an external vector database (such as Milvus, Chroma, or Pinecone).
 - **Model Confidence:** Department predictions frequently exhibit low confidence on unstructured, natural student sentences due to limited training dataset size.
-- **Storage & Routing:** The lift/elevator → `Maintenance` routing rule is inactive with the current department model because that model has no `Maintenance` class. Complaints reside in local SQLite (`campuspulse.db`), requiring external persistent database mounting for production deployments.
+- **Storage & Routing:** Lift/elevator fault reports can be promoted to `Maintenance` when the complaint contains matching repair cues. Department email routing requires a matching key for each predicted department in Streamlit secrets. Complaints reside in local SQLite (`campuspulse.db`), requiring external persistent database mounting for production deployments.
 
 
 

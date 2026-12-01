@@ -448,6 +448,7 @@ def finalize_submission(pending_submission):
         "email_sent": email_sent,
         **pending_submission,
     }
+    st.session_state["clear_complaint_input"] = True
     del st.session_state["pending_submission"]
 
 
@@ -813,13 +814,17 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
         st.markdown("### Tell us about the issue")
 
+        if st.session_state.pop("clear_complaint_input", False):
+            st.session_state["complaint_text_input"] = ""
+
         with st.form("complaint_form", border=False):
 
             complaint_text = st.text_area(
                 "Describe your complaint",
                 placeholder="Describe your campus issue in detail (e.g., Wi-Fi keeps disconnecting in Block C, or water leakage in Hostel 2nd floor)...",
                 height=140,
-                max_chars=2000
+                max_chars=2000,
+                key="complaint_text_input",
             )
 
             st.caption(

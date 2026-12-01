@@ -28,6 +28,58 @@ assert nlp_pipeline._load_reference_data.cache_info().currsize == 0
     assert result.returncode == 0, result.stderr
 
 
+def test_department_model_loader_uses_department_artifact(monkeypatch):
+    import nlp_pipeline
+
+    nlp_pipeline._load_department_model.cache_clear()
+    loaded_paths = []
+    model = object()
+
+    def fake_load(path):
+        loaded_paths.append(path)
+        return model
+
+    monkeypatch.setattr(nlp_pipeline.joblib, "load", fake_load)
+
+    try:
+        assert nlp_pipeline._load_department_model() is model
+        assert loaded_paths == ["models/department_model.pkl"]
+    finally:
+        nlp_pipeline._load_department_model.cache_clear()
+
+
+def test_classify_department_uses_pipeline_probabilities(monkeypatch):
+    import numpy as np
+    import nlp_pipeline
+
+    class Model:
+        classes_ = ["Hostels", "Maintenance", "Transport"]
+
+        def predict_proba(self, texts):
+            assert texts == ["The lift is broken"]
+            return np.array([[0.1, 0.75, 0.15]])
+
+    monkeypatch.setattr(nlp_pipeline, "_load_department_model", Model)
+    monkeypatch.setattr(
+        nlp_pipeline,
+        "rank_department_predictions",
+        lambda text, predictions: predictions,
+    )
+
+    predictions = nlp_pipeline.classify_department("The lift is broken")
+
+    assert [prediction["department"] for prediction in predictions] == [
+        "Maintenance",
+        "Transport",
+        "Hostels",
+    ]
+    assert [prediction["confidence"] for prediction in predictions] == [
+        75.0,
+        15.0,
+        10.0,
+    ]
+
+
 def test_complaint_emits_plain_language_progress_steps(monkeypatch):
     import nlp_pipeline
 

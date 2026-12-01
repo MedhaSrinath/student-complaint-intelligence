@@ -18,8 +18,7 @@ from emotion_detection import detect_emotion
 
 @lru_cache(maxsize=1)
 def _load_department_model():
-    artifact = joblib.load("experiments/category_classification/logreg_model.pkl")
-    return artifact["model"], artifact["vectorizer"]
+    return joblib.load("models/department_model.pkl")
 
 
 @lru_cache(maxsize=1)
@@ -109,10 +108,8 @@ campus_locations = [
 
 def classify_department(text):
 
-    # Transform raw text into the feature space expected by the model
-    department_model, department_vectorizer = _load_department_model()
-    X = department_vectorizer.transform([text])
-    probabilities = department_model.predict_proba(X)[0]
+    department_model = _load_department_model()
+    probabilities = department_model.predict_proba([text])[0]
     classes = department_model.classes_
 
     predictions = [
