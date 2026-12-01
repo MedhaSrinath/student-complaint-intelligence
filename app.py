@@ -523,13 +523,11 @@ with st.sidebar:
             "Complaint Management",
             "Reports",
             "N-gram Analysis",
-            "NLP Pipeline",
             "Submit Complaint",
         ]
     else:
         nav_options = [
             "Submit Complaint",
-            "NLP Pipeline",
             "Admin Login",
         ]
 
@@ -612,7 +610,7 @@ if page == "Admin Login":
     st.stop()
 
 # Safety gate for direct URL/state access
-public_pages = {"Submit & Analyze", "Submit Complaint", "NLP Pipeline", "Admin Login"}
+public_pages = {"Submit & Analyze", "Submit Complaint", "Admin Login"}
 if page not in public_pages and not st.session_state.get("is_admin", False):
     with st.container(border=True):
         st.subheader("Admin login")
