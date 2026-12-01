@@ -110,7 +110,7 @@ LABELED_PAIRS = [
 ]
 
 THRESHOLDS = (15, 20, 25, 30, 35, 40, 45, 50)
-DATASET_PATH = Path(__file__).parent / "dataset" / "complaints.csv"
+DATASET_PATH = Path(__file__).parent.parent / "dataset" / "complaints.csv"
 
 
 def evaluate_thresholds(

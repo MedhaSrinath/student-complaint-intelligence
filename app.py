@@ -1,13 +1,17 @@
 import streamlit as st
-from sklearn.feature_extraction.text import CountVectorizer
 import pandas as pd
 import json
 import html
+import hmac
 from datetime import datetime
+import math
 import re
+import sqlite3
+import difflib
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 from complaint_database import (
+    DATABASE,
     add_complaint_support,
     create_database,
     get_all_complaints,
@@ -15,15 +19,14 @@ from complaint_database import (
     update_complaint_status,
 )
 
-from email_utils import send_email, send_complaint_notification
-from department_routing import get_department_email
+from email_utils import send_complaint_notification
 
 # =====================================================
 # PAGE CONFIG
 # =====================================================
 
 st.set_page_config(
-    page_title="CampusPulse | Admin Dashboard",
+    page_title="CampusPulse",
     page_icon="🎓",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -79,12 +82,33 @@ st.markdown("""
 }
 
 [data-testid="stSidebar"] .stRadio label {
-    padding: 8px 10px;
+    padding: 8px 12px;
     border-radius: 8px;
+    border-left: 3px solid transparent;
+    transition: all 0.15s ease-in-out;
 }
 
 [data-testid="stSidebar"] .stRadio label:hover {
     background: rgba(255,255,255,0.10);
+}
+
+/* Hide radio circle marker in sidebar */
+[data-testid="stSidebar"] .stRadio [data-testid="stWidgetLabel"] + div label > div:first-child,
+[data-testid="stSidebar"] .stRadio [role="radiogroup"] label > div:first-child {
+    display: none !important;
+}
+
+/* Highlight selected radio item */
+[data-testid="stSidebar"] .stRadio label:has(input:checked) {
+    background: rgba(255, 255, 255, 0.14) !important;
+    border-left: 3px solid #E8C96B !important;
+}
+
+[data-testid="stSidebar"] .stButton button,
+[data-testid="stSidebar"] .stButton button *,
+[data-testid="stSidebar"] input,
+[data-testid="stSidebar"] [data-baseweb="select"] * {
+    color: #26334D;
 }
 
 .block-container {
@@ -231,6 +255,12 @@ h1, h2, h3 {
     box-shadow: 0 5px 18px rgba(32,59,120,0.035);
 }
 
+[data-testid="stStatusWidget"] > details {
+    background: #F8FAFD;
+    border-left: 4px solid #4164AD;
+    border-radius: 14px;
+}
+
 .activity-row {
     background: white;
     border: 1px solid #E7EAF0;
@@ -375,6 +405,25 @@ def safe_json(value, default=None):
     except (TypeError, ValueError):
         return default
 
+def suggest_corrections(word, vocabulary, max_distance=2):
+    def edit_distance(a, b):
+        previous = list(range(len(b) + 1))
+        for i, char_a in enumerate(a, 1):
+            current = [i]
+            for j, char_b in enumerate(b, 1):
+                current.append(min(
+                    current[-1] + 1,
+                    previous[j] + 1,
+                    previous[j - 1] + (char_a != char_b),
+                ))
+            previous = current
+        return previous[-1]
+
+    scored = [(candidate, edit_distance(word, candidate)) for candidate in vocabulary]
+    scored = [(candidate, distance) for candidate, distance in scored if distance <= max_distance]
+    return sorted(scored, key=lambda item: (item[1], item[0]))[:3]
+
+
 def get_department(value):
     predictions = safe_json(value)
 
@@ -382,6 +431,25 @@ def get_department(value):
         return predictions[0].get("department", "Unassigned")
 
     return "Unassigned"
+
+
+def finalize_submission(pending_submission):
+    complaint_id = save_complaint(
+        pending_submission["text"],
+        pending_submission["result"],
+    )
+    email_sent = send_complaint_notification(
+        complaint_id,
+        pending_submission["text"],
+        pending_submission["result"],
+    )
+    st.session_state["last_submission"] = {
+        "id": complaint_id,
+        "email_sent": email_sent,
+        **pending_submission,
+    }
+    st.session_state["clear_complaint_input"] = True
+    del st.session_state["pending_submission"]
 
 
 def metric_card(label, value, icon, icon_bg, note):
@@ -444,15 +512,31 @@ with st.sidebar:
     st.markdown('<div class="sidebar-section">WORKSPACE</div>',
                 unsafe_allow_html=True)
 
-    page = st.radio(
-        "Navigation",
-        [
+    is_admin = st.session_state.get("is_admin", False)
+    if is_admin:
+        nav_options = [
             "Dashboard",
-            "Submit & Analyze",
             "Complaint Management",
             "Reports",
-            "N-gram Analysis"
-        ],
+            "Submit Complaint",
+        ]
+    else:
+        nav_options = [
+            "Submit Complaint",
+            "Admin Login",
+        ]
+
+    # Target page requested via session_state (e.g. after login or logout)
+    target_page = st.session_state.pop("nav_target", None)
+    if target_page and target_page in nav_options:
+        default_index = nav_options.index(target_page)
+    else:
+        default_index = 0
+
+    page = st.radio(
+        "Navigation",
+        nav_options,
+        index=default_index,
         label_visibility="collapsed"
     )
 
@@ -461,13 +545,15 @@ with st.sidebar:
     st.markdown('<div class="sidebar-section">SYSTEM</div>',
                 unsafe_allow_html=True)
 
-    st.markdown(
-        '<div class="sidebar-caption">NLP ENGINE ACTIVE</div>',
-        unsafe_allow_html=True
-    )
+    try:
+        with sqlite3.connect(DATABASE) as conn:
+            conn.execute("SELECT 1")
+        db_status_label = "DATABASE CONNECTED"
+    except Exception:
+        db_status_label = "DATABASE UNAVAILABLE"
 
     st.markdown(
-        '<div class="sidebar-caption">DATABASE CONNECTED</div>',
+        f'<div class="sidebar-caption">{db_status_label}</div>',
         unsafe_allow_html=True
     )
 
@@ -478,9 +564,72 @@ with st.sidebar:
         unsafe_allow_html=True
     )
 
+    if is_admin:
+        if st.button("Log out", key="admin_logout_button", use_container_width=True):
+            st.session_state["is_admin"] = False
+            st.session_state["nav_target"] = "Submit Complaint"
+            st.rerun()
 
 
+# Admin Login standalone page
+if page == "Admin Login":
+    st.markdown(
+        '<div class="page-heading">Admin Login</div>',
+        unsafe_allow_html=True
+    )
+    st.markdown(
+        '<div class="page-subtitle">Sign in to access admin workspace and reports.</div>',
+        unsafe_allow_html=True
+    )
+    with st.container(border=True):
+        try:
+            configured_password = st.secrets["admin"]["password"]
+        except Exception:
+            configured_password = None
 
+        if not configured_password:
+            st.error("Admin password is not configured in secrets. Admin pages are locked.")
+        else:
+            entered_password = st.text_input(
+                "Password",
+                type="password",
+                key="admin_page_password_input",
+            )
+            if st.button("Log in", type="primary", key="admin_page_login_button"):
+                if hmac.compare_digest(entered_password, str(configured_password)):
+                    st.session_state["is_admin"] = True
+                    st.session_state["nav_target"] = "Dashboard"
+                    st.rerun()
+                else:
+                    st.error("Incorrect password.")
+    st.stop()
+
+# Safety gate for direct URL/state access
+public_pages = {"Submit & Analyze", "Submit Complaint", "Admin Login"}
+if page not in public_pages and not st.session_state.get("is_admin", False):
+    with st.container(border=True):
+        st.subheader("Admin login")
+        try:
+            configured_password = st.secrets["admin"]["password"]
+        except Exception:
+            configured_password = None
+
+        if not configured_password:
+            st.error("Admin password is not configured in secrets. Admin pages are locked.")
+        else:
+            entered_password = st.text_input(
+                "Password",
+                type="password",
+                key="admin_password_input",
+            )
+            if st.button("Log in", type="primary", key="admin_login_button"):
+                if hmac.compare_digest(entered_password, str(configured_password)):
+                    st.session_state["is_admin"] = True
+                    st.session_state["nav_target"] = "Dashboard"
+                    st.rerun()
+                else:
+                    st.error("Incorrect password.")
+    st.stop()
 
 
 # =====================================================
@@ -646,12 +795,12 @@ if page == "Dashboard":
 elif page in ["Submit & Analyze", "Submit Complaint"]:
 
     st.markdown(
-        '<div class="page-heading">Submit & Analyze Complaint</div>',
+        '<div class="page-heading">Submit a Complaint</div>',
         unsafe_allow_html=True
     )
 
     st.markdown(
-        '<div class="page-subtitle">Report a campus issue, check for recurring duplicates (+1), and view instant AI intelligence classification.</div>',
+        '<div class="page-subtitle">Tell us what happened. We will find the right team, highlight useful details, and check for similar reports.</div>',
         unsafe_allow_html=True
     )
 
@@ -663,19 +812,28 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
     with st.container(border=True):
 
-        st.markdown("### Complaint Submission")
+        st.markdown("### Tell us about the issue")
 
-        with st.form("complaint_form"):
+        if st.session_state.pop("clear_complaint_input", False):
+            st.session_state["complaint_text_input"] = ""
+
+        with st.form("complaint_form", border=False):
 
             complaint_text = st.text_area(
                 "Describe your complaint",
                 placeholder="Describe your campus issue in detail (e.g., Wi-Fi keeps disconnecting in Block C, or water leakage in Hostel 2nd floor)...",
                 height=140,
-                max_chars=2000
+                max_chars=2000,
+                key="complaint_text_input",
+            )
+
+            st.caption(
+                "We ignore common words when finding keywords, but keep your "
+                "complaint exactly as you wrote it."
             )
 
             submitted = st.form_submit_button(
-                "Check & Submit Complaint",
+                "Review Complaint",
                 type="primary",
                 use_container_width=True
             )
@@ -688,20 +846,33 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
         else:
 
+            processing_status = None
             try:
 
-                with st.spinner("Running AI analysis & checking for existing duplicates..."):
-
+                with st.status("Reviewing your report...", expanded=True) as processing_status:
                     from nlp_pipeline import (
                         find_similar_submitted_complaints,
                         process_complaint,
                     )
 
-                    result = process_complaint(complaint_text.strip())
+                    result = process_complaint(
+                        complaint_text.strip(),
+                        progress_callback=lambda label: processing_status.update(
+                            label=label,
+                            state="running",
+                            expanded=True,
+                        ),
+                    )
+
+                    processing_status.update(
+                        label="Checking existing reports",
+                        state="running",
+                        expanded=True,
+                    )
                     result["submitted_complaint_matches"] = (
                         find_similar_submitted_complaints(
                             complaint_text.strip(),
-                            complaints,
+                            [c for c in complaints if c.get("status") != "Resolved"],
                         )
                     )
 
@@ -709,9 +880,20 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                         "text": complaint_text.strip(),
                         "result": result
                     }
+                    processing_status.update(
+                        label="Report review complete",
+                        state="complete",
+                        expanded=False,
+                    )
 
             except Exception as error:
 
+                if processing_status is not None:
+                    processing_status.update(
+                        label="We couldn't finish reviewing this report",
+                        state="error",
+                        expanded=True,
+                    )
                 st.error("Unable to process your complaint.")
                 st.exception(error)
 
@@ -741,15 +923,20 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                         st.caption(f"Current Status: **{match['status']}**")
                     with col_btn:
                         st.write("")
+                        # Session-level guard only: stops repeat clicks within one browser session, not real abuse protection.
+                        supported_ids = st.session_state.setdefault("supported_ids", set())
+                        already_supported = int(match["id"]) in supported_ids
                         if st.button(
-                            "👍 +1 This Issue",
+                            "Already endorsed" if already_supported else "👍 +1 This Issue",
                             key=f"support_match_{match['id']}",
                             type="primary",
                             use_container_width=True,
+                            disabled=already_supported,
                             help="Endorse this existing complaint instead of filing a duplicate ticket."
                         ):
                             try:
                                 add_complaint_support(int(match["id"]))
+                                supported_ids.add(int(match["id"]))
                                 st.session_state["just_supported_id"] = match["id"]
                                 del st.session_state["pending_submission"]
                                 st.rerun()
@@ -765,29 +952,8 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 key="submit_after_duplicate_check",
                 use_container_width=True
             ):
-                complaint_id = save_complaint(
-                    pending_submission["text"],
-                    pending_submission["result"],
-                )
-
-                email_sent = send_complaint_notification(
-                    complaint_id,
-                    pending_submission["text"],
-                    pending_submission["result"],
-                )
-
-
-
-
-
-                st.session_state["last_submission"] = {
-                    "id": complaint_id,
-                    **pending_submission,
-                }
-                del st.session_state["pending_submission"]
-                st.success(
-                    f"Complaint CP-{complaint_id:04d} submitted successfully!"
-                )
+                with st.spinner("Saving your report and notifying the team..."):
+                    finalize_submission(pending_submission)
                 st.rerun()
 
             if cancel_col.button(
@@ -798,18 +964,8 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 del st.session_state["pending_submission"]
                 st.rerun()
         else:
-            complaint_id = save_complaint(
-                pending_submission["text"],
-                pending_submission["result"],
-            )
-            st.session_state["last_submission"] = {
-                "id": complaint_id,
-                **pending_submission,
-            }
-            del st.session_state["pending_submission"]
-            st.success(
-                f"Complaint CP-{complaint_id:04d} submitted successfully!"
-            )
+            with st.spinner("Saving your report and notifying the team..."):
+                finalize_submission(pending_submission)
             st.rerun()
 
     submission = (
@@ -824,9 +980,15 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
         st.divider()
 
+        st.success(f"Complaint CP-{submission['id']:04d} submitted successfully!")
+        if not submission.get("email_sent"):
+            st.warning(
+                "Complaint saved, but the notification email to the department could not be sent."
+            )
+
         col_title, col_reset = st.columns([0.75, 0.25])
         with col_title:
-            st.markdown(f"### AI Intelligence Analysis — Ticket CP-{submission['id']:04d}")
+            st.markdown(f"### Your Complaint Summary — Ticket CP-{submission['id']:04d}")
         with col_reset:
             st.write("")
             if st.button("🔄 Submit Another", key="reset_submission", use_container_width=True):
@@ -839,12 +1001,15 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
         departments = result["department_predictions"]
         urgency = result["urgency"]
-        sentiment = result["sentiment"]
-        emotion = result.get("emotion", {"emotion": "Neutral", "cues": []})
+        cleaned_text = submission["text"]
+        pipeline_res = result
         priority = result["priority"]
+        from nlp_pipeline import get_spacy_resources
 
-        # 4 CORE AI METRIC CARDS
-        c1, c2, c3, c4 = st.columns(4)
+        spacy_module, spacy_nlp = get_spacy_resources()
+
+        # 3 CORE METRIC CARDS
+        c1, c2, c3 = st.columns(3)
 
         with c1:
             dept_name = departments[0]["department"] if departments else "Unknown"
@@ -871,17 +1036,6 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
             )
 
         with c3:
-            sent_label = sentiment.get("sentiment", "Neutral")
-            sent_conf = sentiment.get("confidence", 0)
-            metric_card(
-                "SENTIMENT",
-                sent_label,
-                "💬",
-                "#FCE8E7" if sent_label.lower() == "negative" else "#E2F4E9",
-                f"Tone Score: {float(sent_conf):.0f}%"
-            )
-
-        with c4:
             prio_label = priority.get("priority", "Medium")
             prio_score = priority.get("score", 0)
             metric_card(
@@ -897,12 +1051,13 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
         tab1, tab2, tab3, tab4 = st.tabs([
             "Department & Urgency",
-            "Sentiment & Priority",
+            "Priority",
             "Keywords & Entities",
             "Similar Complaints"
         ])
 
         with tab1:
+            st.caption("Technique: TF-IDF + Logistic Regression")
             col_d, col_u = st.columns(2)
             with col_d:
                 st.markdown("#### Department Predictions")
@@ -945,134 +1100,225 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                     st.info("Urgency breakdown not available.")
 
         with tab2:
-            sent_label = sentiment.get("sentiment", "Neutral")
-            sent_conf = sentiment.get("confidence", 0)
+            st.markdown("#### Priority Assessment")
             prio_label = priority.get("priority", "Medium")
             prio_score = priority.get("score", 0)
-
-            col_s, col_e, col_p = st.columns(3)
-            with col_s:
-                st.markdown("#### Sentiment Analysis")
-                sentiment_color = "#FCE8E7" if sent_label.lower() == "negative" else "#E2F4E9"
-                st.markdown(
-                    f'<div style="background:{sentiment_color};border-radius:10px;padding:14px 18px;">'
-                    f'<div style="font-size:13px;color:#8290A5;font-weight:700;">DETECTED TONE</div>'
-                    f'<div style="font-size:28px;font-weight:800;color:#203B78;">{sent_label}</div>'
-                    f'<div style="font-size:12px;color:#9AA5B5;">Confidence: {float(sent_conf):.0f}%</div>'
-                    f'</div>',
-                    unsafe_allow_html=True
-                )
-            with col_e:
-                st.markdown("#### Emotion Cues")
-                st.metric("Detected Emotion", emotion["emotion"])
-                if emotion["cues"]:
-                    st.caption(
-                        "Matched wording: "
-                        + ", ".join(f"`{cue}`" for cue in emotion["cues"])
-                    )
-                else:
-                    st.caption("No clear emotion wording detected.")
-            with col_p:
-                st.markdown("#### Priority Score")
-                st.markdown(
-                    f'<div style="background:#FFF4D6;border-radius:10px;padding:14px 18px;">'
-                    f'<div style="font-size:13px;color:#8290A5;font-weight:700;">CALCULATED PRIORITY</div>'
-                    f'<div style="font-size:28px;font-weight:800;color:#203B78;">{prio_label}</div>'
-                    f'<div style="font-size:12px;color:#9AA5B5;">Score: {float(prio_score):.0f}/100</div>'
-                    f'</div>',
-                    unsafe_allow_html=True
-                )
-
-        with tab3:
-            k_col, e_col = st.columns(2)
-            with k_col:
-                st.markdown("#### Extracted Keywords")
-                keywords = result.get("keywords", [])
-                if keywords:
-                    st.write(" · ".join([f"`{k}`" for k in keywords]))
-                else:
-                    st.info("No distinct keywords identified.")
-
-            with e_col:
-                st.markdown("#### Identified Entities & Locations")
-                entities = result.get("entities", [])
-                if entities:
-                    st.dataframe(
-                        pd.DataFrame(entities),
-                        use_container_width=True,
-                        hide_index=True
-                    )
-                else:
-                    st.info("No specific entities or campus locations identified.")
-
-        with tab4:
-            st.markdown("#### Semantic Reference Matches (Sentence-BERT)")
-            sem_matches = result.get("semantic_similar_complaints", [])
-            if sem_matches:
-                for index, match in enumerate(sem_matches[:3], 1):
-                    with st.container(border=True):
-                        st.markdown(f"**Match #{index}** — {match['similarity']:.1f}% similarity")
-                        st.write(match["complaint"])
-                        st.caption(f"Department: **{match['department']}** · Urgency: **{match['urgency']}**")
-            else:
-                st.info("No similar past complaints found in the training reference set.")
-
-    # BROWSE ALL OPEN CAMPUS ISSUES
-    st.write("")
-    st.divider()
-    with st.expander("🔍 Browse Open Recurring Issues on Campus (+1 Endorsements)"):
-        st.caption("Active campus complaints grouped by recurring topics. You can add a +1 to any problem you are also experiencing.")
-        complaint_texts = [
-            str(complaint.get("complaint_text", "")).strip()
-            for complaint in complaints
-            if str(complaint.get("complaint_text", "")).strip()
-        ]
-        if complaint_texts:
-            from duplicate_detection import find_recurring_complaint_groups
-
-            vectorizer = TfidfVectorizer(
-                lowercase=True,
-                stop_words="english",
-                ngram_range=(1, 2),
+            st.markdown(
+                f'<div style="background:#FFF4D6;border-radius:10px;padding:14px 18px;">'
+                f'<div style="font-size:13px;color:#8290A5;font-weight:700;">CALCULATED PRIORITY</div>'
+                f'<div style="font-size:28px;font-weight:800;color:#203B78;">{prio_label}</div>'
+                f'<div style="font-size:12px;color:#9AA5B5;">Score: {float(prio_score):.0f}/100</div>'
+                f'</div>',
+                unsafe_allow_html=True
             )
-            try:
-                vectorizer.fit(complaint_texts)
-            except ValueError:
-                st.info("There are not enough searchable words to group issues yet.")
+
+        # Show caption with the analyzed text
+        st.caption("Results are based on the submitted complaint.")
+
+
+        corpus_for_tfidf = (
+            df["complaint_text"].fillna("").astype(str).tolist()
+            if not df.empty else [cleaned_text]
+        )
+        live_tfidf = TfidfVectorizer(ngram_range=(1, 2), stop_words="english")
+        try:
+            live_tfidf.fit(corpus_for_tfidf + [cleaned_text])
+        except ValueError:
+            live_tfidf = TfidfVectorizer(ngram_range=(1, 2))
+            live_tfidf.fit([cleaned_text or "complaint"])
+
+        st.write("")
+        demo_tabs = st.tabs([
+            "0. Spelling Check",
+            "1. Tokenization",
+            "2. POS Tagging",
+            "3. Named Entities",
+            "4. TF-IDF",
+            "5. Semantic Similarity",
+            "6. Classification"
+        ])
+
+        # STAGE 0: Spelling check
+        with demo_tabs[0]:
+            st.caption("Syllabus: Module 1 - Foundations & Minimum Edit Distance")
+            st.markdown("#### Spelling Verification (Levenshtein Distance)")
+            # Known vocabulary: TF-IDF feature vocabulary + campus locations
+            known_loc_words = {
+                w.lower() for loc in [
+                    "Block", "Library", "Hostel", "Gate", "Admin", "Academic",
+                    "Auditorium", "Cafeteria", "Parking", "Lab", "Ground", "Mess"
+                ] for w in loc.split()
+            }
+            tfidf_vocab = set(live_tfidf.vocabulary_.keys()) if hasattr(live_tfidf, "vocabulary_") and live_tfidf.vocabulary_ else set()
+            combined_vocab = sorted(list(tfidf_vocab | known_loc_words))
+
+            raw_tokens = re.findall(r"\b[A-Za-z]+\b", cleaned_text)
+            spelling_rows = []
+            for tok in raw_tokens:
+                if len(tok) < 4 or tok.isdigit():
+                    continue
+                t_lower = tok.lower()
+                if t_lower not in combined_vocab:
+                    corrections = suggest_corrections(t_lower, combined_vocab, max_distance=2)
+                    top_suggs = ", ".join([f"`{c}` (dist={d})" for c, d in corrections[:3]]) if corrections else "None within distance 2"
+                    spelling_rows.append({"Token": tok, "Status": "Unknown", "Suggestions": top_suggs})
+
+            if spelling_rows:
+                st.dataframe(pd.DataFrame(spelling_rows), use_container_width=True, hide_index=True)
             else:
-                recurring_groups = find_recurring_complaint_groups(
-                    complaints,
-                    vectorizer,
-                )
-                if recurring_groups:
-                    for group in recurring_groups:
-                        with st.container(border=True):
-                            st.markdown(
-                                f"**{group['topic_label']}** — "
-                                f"*{group['count']} report(s)*"
-                            )
-                            representative = group["complaints"][0]
-                            st.write(representative["complaint"])
-                            st.caption(
-                                f"Status: **{representative['status']}** · "
-                                f"{representative['support_count']} "
-                                "additional +1 report(s)"
-                            )
-                            if st.button(
-                                "👍 +1 I'm affected too",
-                                key=f"rec_support_{representative['id']}"
-                            ):
-                                add_complaint_support(
-                                    int(representative["id"])
-                                )
-                                st.session_state["just_supported_id"] = (
-                                    representative["id"]
-                                )
-                                st.rerun()
+                st.success("No unknown words detected.")
+
+        # STAGE 1: Tokenization and normalization
+        with demo_tabs[1]:
+            st.caption("Syllabus: Module 1 - Tokenization, Stop Words, and Lemmatization")
+            st.markdown("#### Tokenization & Normalization")
+            if spacy_nlp:
+                doc = spacy_nlp(cleaned_text)
+                token_data = [
+                    {
+                        "Token": token.text,
+                        "Lowercase": token.text.lower(),
+                        "Stop word?": "Yes" if token.is_stop else "No",
+                        "Lemma": token.lemma_
+                    }
+                    for token in doc if not token.is_space
+                ]
+                st.dataframe(pd.DataFrame(token_data), use_container_width=True, hide_index=True)
+            else:
+                words = re.findall(r"\b\w+\b", cleaned_text)
+                st.dataframe(pd.DataFrame([{"Token": w, "Lowercase": w.lower()} for w in words]), use_container_width=True, hide_index=True)
+
+        # STAGE 2: POS Tagging
+        with demo_tabs[2]:
+            st.caption("Syllabus: Module 2 - Part-of-Speech Tagging")
+            st.markdown("#### Part-of-Speech Tagging")
+            if spacy_nlp:
+                doc = spacy_nlp(cleaned_text)
+                pos_data = [
+                    {
+                        "Token": token.text,
+                        "POS (Universal)": token.pos_,
+                        "Fine-grained Tag": token.tag_,
+                        "Explanation": (spacy_module.explain(token.tag_) or "") if spacy_module else ""
+                    }
+                    for token in doc if not token.is_space
+                ]
+                st.dataframe(pd.DataFrame(pos_data), use_container_width=True, hide_index=True)
+            else:
+                st.info("spaCy language model not available for POS tagging.")
+
+        # STAGE 3: Named Entities
+        with demo_tabs[3]:
+            st.caption("Syllabus: Module 2 - Information Extraction & Named Entity Recognition")
+            st.markdown("#### Entity Extraction")
+            rendered_displacy = False
+            if spacy_nlp:
+                doc = spacy_nlp(cleaned_text)
+                if doc.ents:
+                    try:
+                        html_displacy = spacy_module.displacy.render(doc, style="ent", page=False)
+                        st.components.v1.html(
+                            f"<div style='font-family:DM Sans, sans-serif; padding:10px; background:#FFFFFF; border-radius:8px;'>{html_displacy}</div>",
+                            height=130,
+                            scrolling=True
+                        )
+                        rendered_displacy = True
+                    except Exception:
+                        rendered_displacy = False
+
+            entities_list = pipeline_res.get("entities", [])
+            if entities_list:
+                st.dataframe(pd.DataFrame(entities_list), use_container_width=True, hide_index=True)
+            elif not rendered_displacy:
+                st.info("No specific entities or campus locations identified in text.")
+
+        # STAGE 4: TF-IDF
+        with demo_tabs[4]:
+            st.caption("Syllabus: Module 3 - Vector Semantics & TF-IDF Weighting")
+            st.markdown("#### Top TF-IDF Weighted Terms")
+            try:
+                tfidf_vec = live_tfidf.transform([cleaned_text])
+                feature_names = live_tfidf.get_feature_names_out()
+                tfidf_scores = tfidf_vec.toarray()[0]
+                top_indices = tfidf_scores.argsort()[::-1]
+                top_terms = [
+                    {"Term": feature_names[idx], "TF-IDF Weight": float(tfidf_scores[idx])}
+                    for idx in top_indices if tfidf_scores[idx] > 0
+                ][:10]
+                if top_terms:
+                    top_terms_df = pd.DataFrame(top_terms)
+                    st.dataframe(top_terms_df, use_container_width=True, hide_index=True)
+                    st.bar_chart(top_terms_df.set_index("Term")["TF-IDF Weight"], height=220)
                 else:
-                    st.info("No open recurring issue clusters found.")
-        else:
-            st.info("No open recurring issue clusters found.")
+                    st.info("None of the words in the text appear in the TF-IDF feature vocabulary.")
+            except Exception as ex:
+                st.error(f"Error computing TF-IDF terms: {ex}")
+
+        # STAGE 5: Semantic similarity
+        with demo_tabs[5]:
+            st.caption("Syllabus: Module 3 - Embeddings & Cosine Similarity")
+            st.markdown("#### Semantic & Lexical Nearest Neighbors")
+            col_sem, col_lex = st.columns(2)
+            with col_sem:
+                st.markdown("**Sentence-BERT Cosine Nearest 3**")
+                sem_matches = pipeline_res.get("semantic_similar_complaints", [])[:3]
+                if sem_matches:
+                    for idx, m in enumerate(sem_matches, 1):
+                        with st.container(border=True):
+                            st.markdown(f"**Match #{idx}** · {m['similarity']:.1f}% similarity")
+                            st.write(m.get("complaint", ""))
+                            st.caption(f"Dept: {m.get('department')} · Urgency: {m.get('urgency')}")
+                else:
+                    st.info("No semantic reference matches found.")
+            with col_lex:
+                st.markdown("**TF-IDF Cosine Nearest 3**")
+                tfidf_matches = pipeline_res.get("tfidf_similar_complaints", [])[:3]
+                if tfidf_matches:
+                    for idx, m in enumerate(tfidf_matches, 1):
+                        with st.container(border=True):
+                            st.markdown(f"**Match #{idx}** · {m['similarity']:.1f}% similarity")
+                            st.write(m.get("complaint", ""))
+                            st.caption(f"Dept: {m.get('department')} · Urgency: {m.get('urgency')}")
+                else:
+                    st.info("No TF-IDF reference matches found.")
+
+        # STAGE 6: Classification
+        with demo_tabs[6]:
+            st.caption("Syllabus: Module 5 - Text Classification (TF-IDF 1-2-grams + Logistic Regression)")
+            st.markdown("#### Department & Urgency Probabilities")
+            col_d_prob, col_u_prob = st.columns(2)
+            with col_d_prob:
+                st.markdown("**Department Probabilities (Top 5)**")
+                dept_preds = pipeline_res.get("department_predictions", [])[:5]
+                if dept_preds:
+                    dept_chart_df = pd.DataFrame(dept_preds)
+                    dept_chart_df["Score (%)"] = dept_chart_df["confidence"].astype(float)
+                    dept_chart_df.loc[dept_chart_df["Score (%)"] <= 1, "Score (%)"] *= 100
+                    st.bar_chart(dept_chart_df.set_index("department")["Score (%)"], height=220)
+                    top_conf = dept_chart_df.iloc[0]["Score (%)"]
+                    if top_conf < 50.0:
+                        st.warning(f"⚠️ Low confidence notice: Top department confidence ({top_conf:.1f}%) is below 50%. Manual review recommended.")
+            with col_u_prob:
+                st.markdown("**Urgency Probabilities**")
+                urg_obj = pipeline_res.get("urgency", {})
+                if "probabilities" in urg_obj:
+                    urg_chart_df = pd.DataFrame(
+                        list(urg_obj["probabilities"].items()),
+                        columns=["Urgency", "Probability (%)"]
+                    )
+                    urg_chart_df["Probability (%)"] = urg_chart_df["Probability (%)"].astype(float)
+                    urg_chart_df.loc[urg_chart_df["Probability (%)"] <= 1, "Probability (%)"] *= 100
+                    st.bar_chart(urg_chart_df.set_index("Urgency")["Probability (%)"], height=220)
+
+    # Responsible AI notes
+    st.write("")
+    with st.expander("Responsible notes"):
+        st.markdown("""
+- **Data Privacy & Storage:** Student complaints may contain sensitive personal or campus situation information. Complaints are stored locally in the database and routed to appropriate department staff.
+- **Probabilistic Outputs:** Model classifications (department and urgency) are probabilistic estimates. Low-confidence predictions (< 55% or priority High/Critical) are flagged for human review.
+- **Model Bias & Generalization:** The classifiers are trained on curated institutional complaint datasets. They may not cover all slang, multilingual expressions, or edge situations.
+- **Human-in-the-Loop Governance:** Autonomous punitive or irreversible actions should never be automated solely from NLP scores; campus administrative staff must make all final operational decisions.
+""")
 
 
 # =====================================================
@@ -1082,8 +1328,8 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 elif page == "Complaint Management":
 
     st.markdown(
-        '<div class="page-heading">Complaint Management</div>',
-        unsafe_allow_html=True
+    '<div class="page-heading">Complaint Management</div>',
+    unsafe_allow_html=True
     )
 
     st.markdown(
@@ -1102,7 +1348,7 @@ elif page == "Complaint Management":
             placeholder="Search complaint text or ID..."
         )
 
-        c1, c2, c3, c4 = st.columns(4)
+        c1, c2, c3 = st.columns(3)
 
         with c1:
             departments = ["All"] + sorted(
@@ -1126,26 +1372,17 @@ elif page == "Complaint Management":
                 "Status", statuses
             )
 
-        with c4:
-            sentiments = ["All"] + sorted(
-                df["sentiment"].dropna().astype(str).unique().tolist()
-            )
-            if df["sentiment"].isna().any():
-                sentiments.append("Not analyzed")
-            selected_sentiment = st.selectbox(
-                "Sentiment", sentiments
-            )
 
         filtered = df.copy()
 
         if search:
             filtered = filtered[
                 filtered["complaint_text"].fillna("").str.contains(
-                    search, case=False, na=False
+                    search, case=False, na=False, regex=False
                 )
                 |
                 filtered["id"].astype(str).str.contains(
-                    search, case=False, na=False
+                    search, case=False, na=False, regex=False
                 )
             ]
 
@@ -1164,18 +1401,31 @@ elif page == "Complaint Management":
                 filtered["status"] == selected_status
             ]
 
-        if selected_sentiment == "Not analyzed":
-            filtered = filtered[filtered["sentiment"].isna()]
-        elif selected_sentiment != "All":
-            filtered = filtered[
-                filtered["sentiment"] == selected_sentiment
-            ]
+        current_filters = (
+            search,
+            selected_department,
+            selected_priority,
+            selected_status,
+        )
+        if st.session_state.get("mgmt_filters") != current_filters:
+            st.session_state["mgmt_filters"] = current_filters
+            st.session_state["mgmt_page"] = 1
+
+        PAGE_SIZE = 10
+        total_items = len(filtered)
+        total_pages = max(1, (total_items + PAGE_SIZE - 1) // PAGE_SIZE)
+        current_page_num = min(max(1, st.session_state.get("mgmt_page", 1)), total_pages)
+        st.session_state["mgmt_page"] = current_page_num
+
+        start_idx = (current_page_num - 1) * PAGE_SIZE
+        end_idx = min(start_idx + PAGE_SIZE, total_items)
+        page_items = filtered.iloc[start_idx:end_idx]
 
         st.caption(
-            f"Showing {len(filtered)} of {len(df)} complaints"
+            f"Showing {len(page_items)} of {total_items} matching complaints ({len(df)} total)"
         )
 
-        for _, complaint in filtered.iterrows():
+        for _, complaint in page_items.iterrows():
 
             with st.expander(
                 f"Complaint #{complaint['id']} | "
@@ -1185,22 +1435,11 @@ elif page == "Complaint Management":
 
                 st.write(complaint["complaint_text"])
 
-                a, b, c, d = st.columns(4)
+                a, b, c = st.columns(3)
 
                 a.write(f"**Department:** {complaint['department']}")
                 b.write(f"**Urgency:** {complaint['urgency']}")
                 c.write(f"**Priority:** {complaint['priority']}")
-                sentiment = complaint.get("sentiment")
-                sentiment_confidence = complaint.get("sentiment_confidence")
-                if pd.notna(sentiment):
-                    confidence_text = (
-                        f" ({float(sentiment_confidence):.0f}%)"
-                        if pd.notna(sentiment_confidence)
-                        else ""
-                    )
-                    d.write(f"**Sentiment:** {sentiment}{confidence_text}")
-                else:
-                    d.write("**Sentiment:** Not analyzed")
 
                 st.write(
                     f"**Submitted:** {complaint['submitted_at']}"
@@ -1242,6 +1481,23 @@ elif page == "Complaint Management":
                         st.rerun()
                     else:
                         st.error("Could not update the complaint.")
+
+        if total_pages > 1:
+            st.write("")
+            col_prev, col_info, col_next = st.columns([1, 2, 1])
+            with col_prev:
+                if st.button("Previous", key="mgmt_prev_page", disabled=(current_page_num <= 1), use_container_width=True):
+                    st.session_state["mgmt_page"] = current_page_num - 1
+                    st.rerun()
+            with col_info:
+                st.markdown(
+                    f"<div style='text-align:center; padding-top:6px; font-weight:600;'>Page {current_page_num} of {total_pages}</div>",
+                    unsafe_allow_html=True
+                )
+            with col_next:
+                if st.button("Next", key="mgmt_next_page", disabled=(current_page_num >= total_pages), use_container_width=True):
+                    st.session_state["mgmt_page"] = current_page_num + 1
+                    st.rerun()
 
 
 
@@ -1321,64 +1577,66 @@ elif page == "Reports":
 
         st.divider()
 
-        # 2. EXECUTIVE BRIEFING BOX
-        st.markdown("### 📋 Executive Summary")
+        tab_overview, tab_depts, tab_export = st.tabs([
+            "Overview",
+            "Departments",
+            "Export",
+        ])
 
-        department_totals = (
-            df.assign(report_count=report_counts)
-            .groupby("department")["report_count"]
-            .sum()
-            .sort_values(ascending=False)
-        )
-        top_dept = department_totals.index[0] if not department_totals.empty else "N/A"
-        top_dept_count = int(department_totals.iloc[0]) if not department_totals.empty else 0
-        top_dept_pct = (top_dept_count / total * 100) if total else 0
+        with tab_overview:
+            st.markdown("### 📋 Executive Summary")
 
-        known_locations = [
-            "Block A", "Block B", "Block C", "Block D", "Block E", "Hostel",
-            "Girls Hostel", "Boys Hostel", "Library", "Cafeteria", "Mess",
-            "Auditorium", "Science Lab", "Computer Lab", "Parking Area", "Admin Block"
-        ]
-        location_counts = {}
-        for text, report_count in zip(
-            df["complaint_text"].fillna(""),
-            report_counts,
-        ):
-            for loc in known_locations:
-                if re.search(r"\b" + re.escape(loc) + r"\b", text, re.IGNORECASE):
-                    location_counts[loc] = (
-                        location_counts.get(loc, 0) + int(report_count)
-                    )
+            department_totals = (
+                df.assign(report_count=report_counts)
+                .groupby("department")["report_count"]
+                .sum()
+                .sort_values(ascending=False)
+            )
+            top_dept = department_totals.index[0] if not department_totals.empty else "N/A"
+            top_dept_count = int(department_totals.iloc[0]) if not department_totals.empty else 0
+            top_dept_pct = (top_dept_count / total * 100) if total else 0
 
-        top_location = max(location_counts, key=location_counts.get) if location_counts else None
-        top_location_hits = location_counts.get(top_location, 0) if top_location else 0
+            known_locations = [
+                "Block A", "Block B", "Block C", "Block D", "Block E", "Hostel",
+                "Girls Hostel", "Boys Hostel", "Library", "Cafeteria", "Mess",
+                "Auditorium", "Science Lab", "Computer Lab", "Parking Area", "Admin Block"
+            ]
+            location_counts = {}
+            for text, report_count in zip(
+                df["complaint_text"].fillna(""),
+                report_counts,
+            ):
+                for loc in known_locations:
+                    if re.search(r"\b" + re.escape(loc) + r"\b", text, re.IGNORECASE):
+                        location_counts[loc] = (
+                            location_counts.get(loc, 0) + int(report_count)
+                        )
 
-        crit_pending_depts = [str(d) for d in df[high_prio_mask]["department"].unique() if pd.notna(d)]
-        crit_pending_str = ", ".join(crit_pending_depts) if crit_pending_depts else "None"
+            top_location = max(location_counts, key=location_counts.get) if location_counts else None
+            top_location_hits = location_counts.get(top_location, 0) if top_location else 0
 
-        with st.container(border=True):
-            b1, b2 = st.columns(2)
-            with b1:
-                if critical_backlog > 0:
-                    st.markdown(f"🚨 **Urgent Backlog:** **{critical_backlog}** high-priority complaints pending in **{crit_pending_str}**.")
-                else:
-                    st.markdown("✅ **Priority Status:** No critical or high-priority complaints are currently pending.")
+            crit_pending_depts = [str(d) for d in df[high_prio_mask]["department"].unique() if pd.notna(d)]
+            crit_pending_str = ", ".join(crit_pending_depts) if crit_pending_depts else "None"
 
-                st.markdown(f"🏢 **Top Department:** **{top_dept}** represents **{top_dept_pct:.0f}%** of total volume ({top_dept_count} complaints).")
+            with st.container(border=True):
+                b1, b2 = st.columns(2)
+                with b1:
+                    if critical_backlog > 0:
+                        st.markdown(f"🚨 **Urgent Backlog:** **{critical_backlog}** high-priority complaints pending in **{crit_pending_str}**.")
+                    else:
+                        st.markdown("✅ **Priority Status:** No critical or high-priority complaints are currently pending.")
 
-            with b2:
-                if top_location:
-                    st.markdown(f"📍 **Infrastructure Hotspot:** **{top_location}** ({top_location_hits} incident reports recorded).")
-                else:
-                    st.markdown("📍 **Campus Distribution:** Reports currently span general services with no facility cluster.")
+                    st.markdown(f"🏢 **Top Department:** **{top_dept}** represents **{top_dept_pct:.0f}%** of total volume ({top_dept_count} complaints).")
 
-                st.markdown(f"⚡ **Throughput:** Campus-wide resolution sits at **{resolution_rate:.0f}%** ({resolved} closed, {pending} pending).")
+                with b2:
+                    if top_location:
+                        st.markdown(f"📍 **Infrastructure Hotspot:** **{top_location}** ({top_location_hits} incident reports recorded).")
+                    else:
+                        st.markdown("📍 **Campus Distribution:** Reports currently span general services with no facility cluster.")
 
-        st.divider()
+                    st.markdown(f"⚡ **Throughput:** Campus-wide resolution sits at **{resolution_rate:.0f}%** ({resolved} closed, {pending} pending).")
 
-        # 3. DEPARTMENT PERFORMANCE TABLE
-        st.markdown("### 🏢 Department Performance")
-
+        # Prepare department scorecard dataframe for Departments and Export tabs
         scorecard_rows = []
         for dept_name, group in df.groupby("department"):
             g_counts = 1 + group["support_count"].fillna(0).astype(int)
@@ -1409,62 +1667,29 @@ elif page == "Reports":
 
         scorecard_df = pd.DataFrame(scorecard_rows).sort_values("Total Complaints", ascending=False)
 
-        st.dataframe(
-            scorecard_df,
-            use_container_width=True,
-            hide_index=True
-        )
+        with tab_depts:
+            st.markdown("### 🏢 Department Performance")
+            st.dataframe(
+                scorecard_df,
+                use_container_width=True,
+                hide_index=True
+            )
 
-        st.divider()
-
-        # 4. VISUAL BREAKDOWN (PROPORTIONAL & COMPACT)
-        col_left, col_right = st.columns(2)
-
-        with col_left:
+            st.write("")
             with st.container(border=True):
                 st.markdown("**Resolution by Department**")
                 chart_data = scorecard_df.set_index("Department")[["Resolved", "Pending", "In Progress"]]
                 st.bar_chart(
                     chart_data,
                     color=["#28734A", "#B43F39", "#4164AD"],
-                    height=200
+                    height=260
                 )
 
-        with col_right:
-            with st.container(border=True):
-                st.markdown("**Reported Emotions**")
-                if "emotion" in df.columns:
-                    emotion_counts = (
-                        df.assign(report_count=report_counts)
-                        .dropna(subset=["emotion"])
-                        .groupby("emotion")["report_count"]
-                        .sum()
-                        .sort_values(ascending=False)
-                    )
-                else:
-                    emotion_counts = pd.Series(dtype="int64")
+        with tab_export:
+            st.markdown("### 📥 Reports & Export")
 
-                if not emotion_counts.empty:
-                    st.bar_chart(
-                        emotion_counts,
-                        color="#E8C96B",
-                        horizontal=True,
-                        height=200
-                    )
-                else:
-                    st.info(
-                        "No emotion results are stored for these complaints yet. "
-                        "Older complaints are not analyzed retroactively; "
-                        "new submissions will appear here."
-                    )
-
-        st.divider()
-
-        # 5. EXPORT & EXECUTIVE BRIEFING
-        st.markdown("### 📥 Reports & Export")
-
-        current_date = datetime.now().strftime("%B %d, %Y")
-        executive_memo = f"""================================================================================
+            current_date = datetime.now().strftime("%B %d, %Y")
+            executive_memo = f"""================================================================================
 CAMPUSPULSE: EXECUTIVE COMPLAINT INTELLIGENCE REPORT
 Date: {current_date}
 ================================================================================
@@ -1479,14 +1704,14 @@ Date: {current_date}
 2. DEPARTMENT AUDIT
 --------------------------------------------------------------------------------
 """
-        for _, row in scorecard_df.iterrows():
-            executive_memo += (
-                f"- {row['Department']:<22} | Total: {row['Total Complaints']:<3} | "
-                f"Resolved: {row['Resolved']:<3} ({row['Resolution Rate']:<5}) | "
-                f"Pending: {row['Pending']:<3} | Status: {row['Status']}\n"
-            )
+            for _, row in scorecard_df.iterrows():
+                executive_memo += (
+                    f"- {row['Department']:<22} | Total: {row['Total Complaints']:<3} | "
+                    f"Resolved: {row['Resolved']:<3} ({row['Resolution Rate']:<5}) | "
+                    f"Pending: {row['Pending']:<3} | Status: {row['Status']}\n"
+                )
 
-        executive_memo += f"""
+            executive_memo += f"""
 3. RECOMMENDED ACTIONS
 --------------------------------------------------------------------------------
 - Address the {pending} pending issue(s), prioritizing any critical maintenance or safety items.
@@ -1497,70 +1722,41 @@ CONFIDENTIAL - CAMPUSPULSE GOVERNANCE REPORT
 ================================================================================
 """
 
-        exp1, exp2 = st.columns(2)
+            with st.expander("Preview Executive Briefing Memo", expanded=True):
+                st.text(executive_memo)
 
-        with exp1:
-            st.download_button(
-                "📄 Download Executive Briefing (.txt)",
-                data=executive_memo,
-                file_name=f"CampusPulse_Executive_Report_{datetime.now().strftime('%Y%m%d')}.txt",
-                mime="text/plain",
-                type="primary",
-                use_container_width=True
-            )
+            exp1, exp2 = st.columns(2)
 
-        with exp2:
-            export_df = df.drop(
-                columns=[
-                    "department_predictions",
-                    "keywords",
-                    "entities",
-                    "semantic_matches",
-                    "tfidf_matches"
-                ],
-                errors="ignore"
-            )
-            csv = export_df.to_csv(index=False).encode("utf-8")
+            with exp1:
+                st.download_button(
+                    "📄 Download Executive Briefing (.txt)",
+                    data=executive_memo,
+                    file_name=f"CampusPulse_Executive_Report_{datetime.now().strftime('%Y%m%d')}.txt",
+                    mime="text/plain",
+                    type="primary",
+                    use_container_width=True
+                )
 
-            st.download_button(
-                "📊 Download Complaint Data (CSV)",
-                data=csv,
-                file_name="campuspulse_complaints.csv",
-                mime="text/csv",
-                use_container_width=True
-            )
+            with exp2:
+                export_df = df.drop(
+                    columns=[
+                        "department_predictions",
+                        "keywords",
+                        "entities",
+                        "semantic_matches",
+                        "tfidf_matches"
+                    ],
+                    errors="ignore"
+                )
+                csv = export_df.to_csv(index=False).encode("utf-8")
 
-        with st.expander("Preview Executive Briefing Memo"):
-            st.text(executive_memo)
-
-elif page == "N-gram Analysis":
-    st.markdown("""<div class='page-heading'>N‑gram Analysis</div>""", unsafe_allow_html=True)
-    st.markdown("""<div class='page-subtitle'>Explore most frequent word sequences in the complaint corpus.</div>""", unsafe_allow_html=True)
-
-    # Use the existing DataFrame `df` loaded earlier (contains complaint_text)
-    if df.empty:
-        st.info("No complaint data available to analyze.")
-    else:
-        texts = df["complaint_text"].fillna("").astype(str).tolist()
-        ngram_option = st.selectbox(
-            "Select n‑gram size",
-            ["Unigrams", "Bigrams", "Trigrams"],
-            index=0,
-        )
-        n = {"Unigrams": 1, "Bigrams": 2, "Trigrams": 3}[ngram_option]
-        vectorizer = CountVectorizer(ngram_range=(n, n), stop_words="english")
-        X = vectorizer.fit_transform(texts)
-        # Sum frequencies of each n‑gram
-        sums = X.sum(axis=0)
-        freqs = [(ngram, int(sums[0, idx])) for ngram, idx in vectorizer.vocabulary_.items()]
-        freqs.sort(key=lambda x: x[1], reverse=True)
-        top_n = 20
-        top_ngrams = freqs[:top_n]
-        if top_ngrams:
-            ngram_df = pd.DataFrame(top_ngrams, columns=["N‑gram", "Count"]).reset_index(drop=True)
-            st.dataframe(ngram_df, use_container_width=True, hide_index=True)
-        else:
-            st.info("No n‑grams could be extracted.")
+                st.download_button(
+                    "📊 Download Complaint Data (CSV)",
+                    data=csv,
+                    file_name="campuspulse_complaints.csv",
+                    mime="text/csv",
+                    use_container_width=True
+                )
 
 # =====================================================
 # FOOTER

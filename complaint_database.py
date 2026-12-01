@@ -32,6 +32,18 @@ def create_database():
             support_count INTEGER NOT NULL DEFAULT 0
         )
     """)
+    cursor.execute("PRAGMA table_info(complaints)")
+    columns = {row[1] for row in cursor.fetchall()}
+    if "support_count" not in columns:
+        cursor.execute(
+            "ALTER TABLE complaints "
+            "ADD COLUMN support_count INTEGER NOT NULL DEFAULT 0"
+        )
+    if "emotion" not in columns:
+        cursor.execute(
+            "ALTER TABLE complaints "
+            "ADD COLUMN emotion TEXT"
+        )
     connection.commit()
     connection.close()
 

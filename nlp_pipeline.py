@@ -2,66 +2,82 @@
 import joblib
 import pandas as pd
 import re
-try:
-    import spacy
-    nlp = spacy.load("en_core_web_sm")
-except Exception:
-    nlp = None
+from functools import lru_cache
+
 from complaint_database import create_database, save_complaint
-from transformers import pipeline
-import streamlit as st
-from sentence_transformers import SentenceTransformer, util
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from duplicate_detection import (
     find_recurring_complaint_groups as group_submitted_complaints,
     find_similar_submitted_complaints as match_submitted_complaints,
 )
-
-# expose the name expected by app.py
-find_similar_submitted_complaints = match_submitted_complaints
 from duration_extraction import extract_duration_mentions
 from department_routing import rank_department_predictions
 from emotion_detection import detect_emotion
 
 
-department_artifact = joblib.load("experiments/category_classification/logreg_model.pkl")
-department_model = department_artifact["model"]
-department_vectorizer = department_artifact["vectorizer"]
-urgency_model = joblib.load("models/urgency_model.pkl")
+@lru_cache(maxsize=1)
+def _load_department_model():
+    return joblib.load("models/department_model.pkl")
 
-@st.cache_resource
-def get_sentiment_model():
+
+@lru_cache(maxsize=1)
+def _load_urgency_model():
+    return joblib.load("models/urgency_model.pkl")
+
+
+@lru_cache(maxsize=1)
+def get_spacy_resources():
+    try:
+        import spacy
+
+        return spacy, spacy.load("en_core_web_sm")
+    except Exception:
+        return None, None
+
+
+@lru_cache(maxsize=1)
+def _load_sentiment_model():
+    from transformers import pipeline
+
     return pipeline(
         "text-classification",
         model="cardiffnlp/twitter-roberta-base-sentiment-latest",
     )
 
-@st.cache_resource
-def get_similarity_model():
+
+@lru_cache(maxsize=1)
+def _load_similarity_model():
+    from sentence_transformers import SentenceTransformer
+
     return SentenceTransformer(
         "sentence-transformers/all-MiniLM-L6-v2",
     )
 
-# Load models lazily – cached across Streamlit reruns
-sentiment_model = get_sentiment_model()
-similarity_model = get_similarity_model()
 
-df = pd.read_csv("dataset/complaints.csv")
+@lru_cache(maxsize=1)
+def _load_reference_data():
+    reference_df = pd.read_csv("dataset/complaints.csv")
 
-complaint_embeddings = similarity_model.encode(
-    df["text"].tolist(),
-    convert_to_tensor=True
-)
+    vectorizer = TfidfVectorizer(
+        lowercase=True,
+        stop_words="english",
+        ngram_range=(1, 2),
+        max_features=15000
+    )
+    vectors = vectorizer.fit_transform(reference_df["text"])
 
-tfidf_vectorizer = TfidfVectorizer(
-    lowercase=True,
-    stop_words="english",
-    ngram_range=(1, 2),
-    max_features=15000
-)
+    return reference_df, vectorizer, vectors
 
-complaint_vectors = tfidf_vectorizer.fit_transform(df["text"])
+
+@lru_cache(maxsize=1)
+def _load_reference_embeddings():
+    reference_df, _, _ = _load_reference_data()
+    embeddings = _load_similarity_model().encode(
+        reference_df["text"].tolist(),
+        convert_to_tensor=True
+    )
+    return embeddings
 
 
 critical_keywords = [
@@ -77,6 +93,10 @@ time_sensitive_keywords = [
     "time sensitive", "emergency"
 ]
 
+
+def has_keyword(text, keywords):
+    return any(re.search(rf"\b{re.escape(k)}\b", text, re.IGNORECASE) for k in keywords)
+
 campus_locations = [
     "Block A", "Block B", "Block C", "Block D",
     "Block E", "Library", "Main Gate", "Admin Block",
@@ -88,28 +108,14 @@ campus_locations = [
 
 def classify_department(text):
 
-    # Transform raw text into the feature space expected by the model
-    X = department_vectorizer.transform([text])
-    probabilities = department_model.predict_proba(X)[0]
-    classes = department_model.classes_
-
-    predictions = [
-        {
-            "department": classes[i],
-            "confidence": round(probabilities[i] * 100, 2)
-        }
-        for i in probabilities.argsort()[::-1]
-    ]
-
-    return rank_department_predictions(text, predictions)
-
+    department_model = _load_department_model()
     probabilities = department_model.predict_proba([text])[0]
     classes = department_model.classes_
 
     predictions = [
         {
             "department": classes[i],
-            "confidence": round(probabilities[i] * 100, 2)
+            "confidence": round(float(probabilities[i]) * 100, 2)
         }
         for i in probabilities.argsort()[::-1]
     ]
@@ -119,6 +125,7 @@ def classify_department(text):
 
 def analyze_urgency(text):
 
+    urgency_model = _load_urgency_model()
     probabilities = urgency_model.predict_proba([text])[0]
     classes = urgency_model.classes_
 
@@ -136,7 +143,7 @@ def analyze_urgency(text):
 
 def analyze_sentiment(text):
 
-    result = sentiment_model(text[:512])[0]
+    result = _load_sentiment_model()(text[:512])[0]
 
     labels = {
         "positive": "Positive",
@@ -155,14 +162,17 @@ def analyze_sentiment(text):
 
 def find_similar_complaints(text, top_n=5):
 
-    query_embedding = similarity_model.encode(
+    from sentence_transformers import util
+
+    reference_df, _, _ = _load_reference_data()
+    query_embedding = _load_similarity_model().encode(
         text,
         convert_to_tensor=True
     )
 
     semantic_scores = util.cos_sim(
         query_embedding,
-        complaint_embeddings
+        _load_reference_embeddings()
     )[0]
 
     indices = semantic_scores.argsort(descending=True)[:top_n]
@@ -174,9 +184,9 @@ def find_similar_complaints(text, top_n=5):
         i = index.item()
 
         results.append({
-            "complaint": df.iloc[i]["text"],
-            "department": df.iloc[i]["department"],
-            "urgency": df.iloc[i]["urgency"],
+            "complaint": reference_df.iloc[i]["text"],
+            "department": reference_df.iloc[i]["department"],
+            "urgency": reference_df.iloc[i]["urgency"],
             "similarity": round(
                 semantic_scores[i].item() * 100, 2
             )
@@ -187,7 +197,8 @@ def find_similar_complaints(text, top_n=5):
 
 def find_tfidf_similarity(text, top_n=5):
 
-    query_vector = tfidf_vectorizer.transform([text])
+    reference_df, vectorizer, complaint_vectors = _load_reference_data()
+    query_vector = vectorizer.transform([text])
 
     scores = cosine_similarity(
         query_vector,
@@ -198,9 +209,9 @@ def find_tfidf_similarity(text, top_n=5):
 
     return [
         {
-            "complaint": df.iloc[i]["text"],
-            "department": df.iloc[i]["department"],
-            "urgency": df.iloc[i]["urgency"],
+            "complaint": reference_df.iloc[i]["text"],
+            "department": reference_df.iloc[i]["department"],
+            "urgency": reference_df.iloc[i]["urgency"],
             "similarity": round(scores[i] * 100, 2)
         }
         for i in indices
@@ -208,24 +219,27 @@ def find_tfidf_similarity(text, top_n=5):
 
 
 def find_similar_submitted_complaints(text, complaints, top_n=3, min_similarity=20.0):
+    _, vectorizer, _ = _load_reference_data()
     return match_submitted_complaints(
         text,
         complaints,
-        tfidf_vectorizer,
+        vectorizer,
         top_n=top_n,
         min_similarity=min_similarity
     )
 
 
 def find_recurring_submitted_complaint_groups(complaints):
+    _, vectorizer, _ = _load_reference_data()
     return group_submitted_complaints(
         complaints,
-        tfidf_vectorizer,
+        vectorizer,
     )
 
 
 def extract_keywords(text):
 
+    _, nlp = get_spacy_resources()
     if nlp is not None:
         try:
             doc = nlp(text)
@@ -253,6 +267,7 @@ def extract_keywords(text):
 
 def extract_entities(text):
 
+    spacy_module, nlp = get_spacy_resources()
     entities = []
 
     if nlp is not None:
@@ -262,7 +277,7 @@ def extract_entities(text):
                 entities.append({
                     "entity": ent.text,
                     "type": ent.label_,
-                    "description": spacy.explain(ent.label_) if hasattr(spacy, "explain") else ent.label_
+                    "description": spacy_module.explain(ent.label_) if hasattr(spacy_module, "explain") else ent.label_
                 })
         except Exception:
             pass
@@ -310,15 +325,9 @@ def calculate_priority(text, urgency_result):
         for label in base_scores
     )
 
-    critical = any(
-        keyword in text.lower()
-        for keyword in critical_keywords
-    )
+    critical = has_keyword(text, critical_keywords)
 
-    time_sensitive = any(
-        keyword in text.lower()
-        for keyword in time_sensitive_keywords
-    )
+    time_sensitive = has_keyword(text, time_sensitive_keywords)
 
     if time_sensitive:
         score += 10
@@ -338,7 +347,7 @@ def calculate_priority(text, urgency_result):
         "score": score,
         "priority": priority,
         "critical_indicator": critical,
-        "t  ime_sensitive": time_sensitive,
+        "time_sensitive": time_sensitive,
         "needs_human_review": (
             priority in ["Critical", "High"]
             or urgency_result["confidence"] < 55
@@ -348,25 +357,29 @@ def calculate_priority(text, urgency_result):
 
 def process_complaint(text, progress_callback=None):
 
+    if progress_callback:
+        progress_callback("Finding the right team and urgency")
     departments = classify_department(text)
     urgency = analyze_urgency(text)
+
     if progress_callback:
-        progress_callback("Classification complete")
+        progress_callback("Checking tone and emotion")
     sentiment = analyze_sentiment(text)
     emotion = detect_emotion(text)
+
     if progress_callback:
-        progress_callback("Sentiment and emotion analysis complete")
+        progress_callback("Assessing priority")
     priority = calculate_priority(text, urgency)
+
     if progress_callback:
-        progress_callback("Priority assessment complete")
+        progress_callback("Finding keywords, locations, and durations")
     keywords = extract_keywords(text)
     entities = extract_entities(text)
+
     if progress_callback:
-        progress_callback("Keyword and entity extraction complete")
+        progress_callback("Comparing with similar reports")
     semantic_matches = find_similar_complaints(text)
     tfidf_matches = find_tfidf_similarity(text)
-    if progress_callback:
-        progress_callback("Similarity analysis complete")
 
     return {
         "department_predictions": departments,
