@@ -1,10 +1,11 @@
 import re
-import streamlit as st
 
 # Simple mapping from department label to email address (temporary testing address).
 # Update the email values as needed for real routing.
 def get_department_email(department: str) -> str | None:
     try:
+        import streamlit as st
+
         return st.secrets["departments"].get(department)
     except Exception:
         return None

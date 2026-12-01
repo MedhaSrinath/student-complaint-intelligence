@@ -1,23 +1,14 @@
 import streamlit as st
-from sklearn.feature_extraction.text import CountVectorizer
 import pandas as pd
 import json
 import html
 import hmac
-import time
 from datetime import datetime
 import math
 import re
 import sqlite3
 import difflib
 from sklearn.feature_extraction.text import TfidfVectorizer
-
-try:
-    import spacy
-    spacy_nlp = spacy.load("en_core_web_sm")
-except Exception:
-    spacy = None
-    spacy_nlp = None
 
 from complaint_database import (
     DATABASE,
@@ -264,6 +255,12 @@ h1, h2, h3 {
     box-shadow: 0 5px 18px rgba(32,59,120,0.035);
 }
 
+[data-testid="stStatusWidget"] > details {
+    background: #F8FAFD;
+    border-left: 4px solid #4164AD;
+    border-radius: 14px;
+}
+
 .activity-row {
     background: white;
     border: 1px solid #E7EAF0;
@@ -437,8 +434,6 @@ def get_department(value):
 
 
 def finalize_submission(pending_submission):
-    # Record timestamp to slow repeat submissions within one browser session (not real rate limiting)
-    st.session_state["last_submit_time"] = time.time()
     complaint_id = save_complaint(
         pending_submission["text"],
         pending_submission["result"],
@@ -522,7 +517,6 @@ with st.sidebar:
             "Dashboard",
             "Complaint Management",
             "Reports",
-            "N-gram Analysis",
             "Submit Complaint",
         ]
     else:
@@ -800,12 +794,12 @@ if page == "Dashboard":
 elif page in ["Submit & Analyze", "Submit Complaint"]:
 
     st.markdown(
-        '<div class="page-heading">Submit & Analyze Complaint</div>',
+        '<div class="page-heading">Submit a Complaint</div>',
         unsafe_allow_html=True
     )
 
     st.markdown(
-        '<div class="page-subtitle">Report a campus issue, check for recurring duplicates (+1), and view the complaint classification results.</div>',
+        '<div class="page-subtitle">Tell us what happened. We will find the right team, highlight useful details, and check for similar reports.</div>',
         unsafe_allow_html=True
     )
 
@@ -817,7 +811,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
     with st.container(border=True):
 
-        st.markdown("### Complaint Submission")
+        st.markdown("### Tell us about the issue")
 
         with st.form("complaint_form", border=False):
 
@@ -828,60 +822,73 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 max_chars=2000
             )
 
+            st.caption(
+                "We ignore common words when finding keywords, but keep your "
+                "complaint exactly as you wrote it."
+            )
+
             submitted = st.form_submit_button(
-                "Check & Submit Complaint",
+                "Review Complaint",
                 type="primary",
                 use_container_width=True
             )
 
     if submitted:
 
-        # Session-level cooldown only: slows repeated clicks within one browser session, not real rate limiting.
-        last_submit_time = st.session_state.get("last_submit_time", 0)
-        time_since_submit = time.time() - last_submit_time
-        if time_since_submit < 30:
-            remaining = int(30 - time_since_submit) + 1
-            st.warning(f"Please wait {remaining} seconds before submitting another complaint.")
-        elif len(complaint_text.strip()) < 10:
+        if len(complaint_text.strip()) < 10:
 
             st.warning("Please enter a more detailed complaint (at least 10 characters).")
 
         else:
 
+            processing_status = None
             try:
 
-                with st.status("Processing your complaint...", expanded=True) as processing_status:
-
+                with st.status("Reviewing your report...", expanded=True) as processing_status:
                     from nlp_pipeline import (
                         find_similar_submitted_complaints,
                         process_complaint,
                     )
 
-                    st.write("Analyzing complaint text and extracting information...")
-                    result = process_complaint(complaint_text.strip())
-                    st.write("Complaint analysis completed.")
+                    result = process_complaint(
+                        complaint_text.strip(),
+                        progress_callback=lambda label: processing_status.update(
+                            label=label,
+                            state="running",
+                            expanded=True,
+                        ),
+                    )
 
-                    st.write("Checking for existing complaints...")
+                    processing_status.update(
+                        label="Checking existing reports",
+                        state="running",
+                        expanded=True,
+                    )
                     result["submitted_complaint_matches"] = (
                         find_similar_submitted_complaints(
                             complaint_text.strip(),
                             [c for c in complaints if c.get("status") != "Resolved"],
                         )
                     )
-                    st.write("Existing complaint check completed.")
 
                     st.session_state["pending_submission"] = {
                         "text": complaint_text.strip(),
                         "result": result
                     }
                     processing_status.update(
-                        label="Complaint processing completed!",
+                        label="Report review complete",
                         state="complete",
                         expanded=False,
                     )
 
             except Exception as error:
 
+                if processing_status is not None:
+                    processing_status.update(
+                        label="We couldn't finish reviewing this report",
+                        state="error",
+                        expanded=True,
+                    )
                 st.error("Unable to process your complaint.")
                 st.exception(error)
 
@@ -940,7 +947,8 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 key="submit_after_duplicate_check",
                 use_container_width=True
             ):
-                finalize_submission(pending_submission)
+                with st.spinner("Saving your report and notifying the team..."):
+                    finalize_submission(pending_submission)
                 st.rerun()
 
             if cancel_col.button(
@@ -951,7 +959,8 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 del st.session_state["pending_submission"]
                 st.rerun()
         else:
-            finalize_submission(pending_submission)
+            with st.spinner("Saving your report and notifying the team..."):
+                finalize_submission(pending_submission)
             st.rerun()
 
     submission = (
@@ -974,7 +983,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
         col_title, col_reset = st.columns([0.75, 0.25])
         with col_title:
-            st.markdown(f"### Complaint Analysis — Ticket CP-{submission['id']:04d}")
+            st.markdown(f"### Your Complaint Summary — Ticket CP-{submission['id']:04d}")
         with col_reset:
             st.write("")
             if st.button("🔄 Submit Another", key="reset_submission", use_container_width=True):
@@ -990,6 +999,9 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
         cleaned_text = submission["text"]
         pipeline_res = result
         priority = result["priority"]
+        from nlp_pipeline import get_spacy_resources
+
+        spacy_module, spacy_nlp = get_spacy_resources()
 
         # 3 CORE METRIC CARDS
         c1, c2, c3 = st.columns(3)
@@ -1182,7 +1194,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                         "Token": token.text,
                         "POS (Universal)": token.pos_,
                         "Fine-grained Tag": token.tag_,
-                        "Explanation": (spacy.explain(token.tag_) or "") if spacy else ""
+                        "Explanation": (spacy_module.explain(token.tag_) or "") if spacy_module else ""
                     }
                     for token in doc if not token.is_space
                 ]
@@ -1199,7 +1211,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 doc = spacy_nlp(cleaned_text)
                 if doc.ents:
                     try:
-                        html_displacy = spacy.displacy.render(doc, style="ent", page=False)
+                        html_displacy = spacy_module.displacy.render(doc, style="ent", page=False)
                         st.components.v1.html(
                             f"<div style='font-family:DM Sans, sans-serif; padding:10px; background:#FFFFFF; border-radius:8px;'>{html_displacy}</div>",
                             height=130,
@@ -1739,107 +1751,6 @@ CONFIDENTIAL - CAMPUSPULSE GOVERNANCE REPORT
                     file_name="campuspulse_complaints.csv",
                     mime="text/csv",
                     use_container_width=True
-                )
-
-elif page == "N-gram Analysis":
-    st.markdown("""<div class='page-heading'>N‑gram Analysis</div>""", unsafe_allow_html=True)
-    st.markdown("""<div class='page-subtitle'>Explore most frequent word sequences in the complaint corpus.</div>""", unsafe_allow_html=True)
-
-    # Use the existing DataFrame `df` loaded earlier (contains complaint_text)
-    if df.empty:
-        st.info("No complaint data available to analyze.")
-    else:
-        texts = df["complaint_text"].fillna("").astype(str).tolist()
-        ngram_option = st.selectbox(
-            "Select n‑gram size",
-            ["Unigrams", "Bigrams", "Trigrams"],
-            index=0,
-        )
-        n = {"Unigrams": 1, "Bigrams": 2, "Trigrams": 3}[ngram_option]
-        vectorizer = CountVectorizer(ngram_range=(n, n), stop_words="english")
-        X = vectorizer.fit_transform(texts)
-        # Sum frequencies of each n‑gram
-        sums = X.sum(axis=0)
-        freqs = [(ngram, int(sums[0, idx])) for ngram, idx in vectorizer.vocabulary_.items()]
-        freqs.sort(key=lambda x: x[1], reverse=True)
-        top_n = 20
-        top_ngrams = freqs[:top_n]
-        if top_ngrams:
-            ngram_df = pd.DataFrame(top_ngrams, columns=["N‑gram", "Count"]).reset_index(drop=True)
-            st.dataframe(ngram_df, use_container_width=True, hide_index=True)
-        else:
-            st.info("No n‑grams could be extracted.")
-
-        st.markdown("---")
-        st.markdown("### N-gram language model")
-        st.caption("Module 2: N-gram Language Modeling & Smoothing")
-
-        if len(texts) < 10:
-            st.info("At least 10 complaints are required to train the language model and calculate held-out perplexity.")
-        else:
-            import random
-            from ngram_lm import BigramLanguageModel
-
-            smoothing_choice = st.selectbox(
-                "Smoothing method",
-                ["None (Maximum Likelihood)", "Laplace (Add-1)", "Add-k"],
-                index=1
-            )
-            k_val = 1.0
-            if smoothing_choice == "Add-k":
-                k_val = st.slider("Smoothing parameter k", min_value=0.01, max_value=1.0, value=0.1, step=0.01)
-            elif smoothing_choice == "None (Maximum Likelihood)":
-                k_val = 0.0
-
-            smoothing_key = "laplace" if "Laplace" in smoothing_choice else ("add-k" if "Add-k" in smoothing_choice else "none")
-            active_model = BigramLanguageModel(smoothing=smoothing_key, k=k_val)
-            active_model.train(texts)
-
-            pred_col1, pred_col2 = st.columns([1, 1])
-            with pred_col1:
-                st.markdown("#### Next-word suggestions")
-                prev_word_input = st.text_input("Enter previous word", value="the")
-                if prev_word_input.strip():
-                    candidates = active_model.next_word_candidates(prev_word_input.strip(), top_n=5)
-                    if candidates:
-                        cand_df = pd.DataFrame(
-                            [{"Next Word": w, "P(w | prev)": f"{p:.4f}", "Probability": p} for w, p in candidates]
-                        )
-                        st.dataframe(cand_df[["Next Word", "P(w | prev)"]], use_container_width=True, hide_index=True)
-                        st.bar_chart(cand_df.set_index("Next Word")["Probability"], height=180)
-                    else:
-                        st.info(f"No suggestions found for '{prev_word_input}'.")
-
-            with pred_col2:
-                st.markdown("#### Perplexity evaluation (80/20 train/held-out split)")
-                # Deterministic split with fixed seed
-                seeded_texts = list(texts)
-                rng = random.Random(42)
-                rng.shuffle(seeded_texts)
-                split_idx = int(len(seeded_texts) * 0.8)
-                train_texts = seeded_texts[:split_idx]
-                test_texts = seeded_texts[split_idx:]
-
-                eval_models = [
-                    ("None (Unsmoothed)", BigramLanguageModel(smoothing="none")),
-                    ("Laplace (Add-1)", BigramLanguageModel(smoothing="laplace")),
-                    (f"Add-k (k={k_val:.2f})", BigramLanguageModel(smoothing="add-k", k=k_val)),
-                ]
-
-                ppl_rows = []
-                for label, m in eval_models:
-                    m.train(train_texts)
-                    ppl = m.perplexity(test_texts)
-                    if ppl is None or math.isinf(ppl):
-                        display_ppl = "infinite (unseen bigrams)"
-                    else:
-                        display_ppl = f"{ppl:.2f}"
-                    ppl_rows.append({"Smoothing Method": label, "Perplexity": display_ppl})
-
-                st.dataframe(pd.DataFrame(ppl_rows), use_container_width=True, hide_index=True)
-                st.caption(
-                    f"Evaluated on {len(test_texts)} held-out complaints ({len(train_texts)} train complaints). "
-                    "Lower perplexity indicates better predictive generalization."
                 )
 
 # =====================================================
