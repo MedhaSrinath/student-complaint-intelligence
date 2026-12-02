@@ -163,6 +163,7 @@ student-complaint-intelligence/
 - **In-Memory Search:** Semantic similarity search operates in-memory across tensors without an external vector database (such as Milvus, Chroma, or Pinecone).
 - **Model Confidence:** Department predictions frequently exhibit low confidence on unstructured, natural student sentences due to limited training dataset size.
 - **Storage & Routing:** Lift/elevator fault reports can be promoted to `Maintenance` when the complaint contains matching repair cues. Department email routing requires a matching key for each predicted department in Streamlit secrets. Complaints reside in local SQLite (`campuspulse.db`), requiring external persistent database mounting for production deployments.
+- **Manual Review:** Positive-sentiment submissions and department predictions below 50% confidence are routed to `Others` for administrative review. The app sends these notifications to `[general].sender_email`; the complaint remains in the dashboard if notification fails.
 
 
 

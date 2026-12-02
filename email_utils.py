@@ -58,7 +58,10 @@ def send_complaint_notification(complaint_id, complaint_text, result):
             return False
 
         department = departments[0].get("department", "Unknown")
-        recipient = get_department_email(department)
+        if department.casefold() == "others":
+            recipient = st.secrets["general"]["sender_email"]
+        else:
+            recipient = get_department_email(department)
 
         if not recipient:
             print(f"[email_utils] No recipient configured for {department}")
@@ -71,14 +74,27 @@ def send_complaint_notification(complaint_id, complaint_text, result):
         priority = priority_data.get("priority", "Unknown")
         score = priority_data.get("score", "N/A")
 
-        subject = f"CampusPulse | New Complaint CP-{complaint_id:04d}"
+        manual_review = department.casefold() == "others"
+        subject_type = (
+            "Manual review needed for"
+            if manual_review
+            else "New Complaint"
+        )
+        subject = f"CampusPulse | {subject_type} CP-{complaint_id:04d}"
+        review_reason = result.get("department_review_reason")
+        opening = (
+            "A submission needs administrative review."
+            if manual_review
+            else "A new campus complaint has been submitted."
+        )
+        review_reason_line = f"Reason: {review_reason}\n" if review_reason else ""
 
         body = f"""
-A new campus complaint has been submitted.
+{opening}
 
 Complaint ID: CP-{complaint_id:04d}
 Department: {department}
-Urgency: {urgency}
+{review_reason_line}Urgency: {urgency}
 Priority: {priority}
 Priority Score: {score}
 

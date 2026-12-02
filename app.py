@@ -438,6 +438,16 @@ def finalize_submission(pending_submission):
         pending_submission["text"],
         pending_submission["result"],
     )
+    department_predictions = pending_submission["result"].get(
+        "department_predictions", []
+    )
+    manual_review = bool(
+        pending_submission["result"].get("department_review_reason")
+        or (
+            department_predictions
+            and department_predictions[0].get("department") == "Others"
+        )
+    )
     email_sent = send_complaint_notification(
         complaint_id,
         pending_submission["text"],
@@ -446,6 +456,7 @@ def finalize_submission(pending_submission):
     st.session_state["last_submission"] = {
         "id": complaint_id,
         "email_sent": email_sent,
+        "manual_review": manual_review,
         **pending_submission,
     }
     st.session_state["clear_complaint_input"] = True
@@ -732,11 +743,13 @@ if page == "Dashboard":
             )
 
             department = html.escape(str(row["department"]))
+            if department == "Others":
+                department += " · MANUAL REVIEW"
             status = str(row["status"])
             priority = str(row["priority"])
             support_count = int(row.get("support_count", 0) or 0)
             support_note = (
-                f" · {support_count} additional +1 report(s)"
+                f" · {support_count} additional endorsement(s)"
                 if support_count else ""
             )
 
@@ -981,7 +994,19 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
         st.divider()
 
         st.success(f"Complaint CP-{submission['id']:04d} submitted successfully!")
-        if not submission.get("email_sent"):
+        if submission.get("manual_review"):
+            if submission.get("email_sent"):
+                st.info(
+                    "Routed to Others for administrative review. "
+                    "The admin was notified by email."
+                )
+            else:
+                st.warning(
+                    "Routed to Others for administrative review, but the "
+                    "admin email could not be sent. The report remains in "
+                    "the dashboard."
+                )
+        elif not submission.get("email_sent"):
             st.warning(
                 "Complaint saved, but the notification email to the department could not be sent."
             )
@@ -1000,6 +1025,7 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
             st.write(submission["text"])
 
         departments = result["department_predictions"]
+        manual_review_reason = result.get("department_review_reason")
         urgency = result["urgency"]
         cleaned_text = submission["text"]
         pipeline_res = result
@@ -1013,10 +1039,14 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
 
         with c1:
             dept_name = departments[0]["department"] if departments else "Unknown"
-            dept_conf = departments[0]["confidence"] if departments else 0
-            dept_note = departments[0].get(
-                "routing_reason",
-                f"Model score: {float(dept_conf):.0f}%",
+            dept_conf = departments[0].get("confidence") if departments else None
+            dept_note = (
+                departments[0].get("routing_reason")
+                or (
+                    f"Model score: {float(dept_conf):.0f}%"
+                    if dept_conf is not None
+                    else "No prediction available"
+                )
             ) if departments else "No prediction available"
             metric_card(
                 "DEPARTMENT",
@@ -1046,7 +1076,9 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 f"Score: {float(prio_score):.0f}/100"
             )
 
-        if priority.get("needs_human_review"):
+        if manual_review_reason:
+            st.warning(f"Manual review required: {manual_review_reason}")
+        elif priority.get("needs_human_review"):
             st.warning("⚠️ This complaint requires administrative human review.")
 
         tab1, tab2, tab3, tab4 = st.tabs([
@@ -1063,19 +1095,32 @@ elif page in ["Submit & Analyze", "Submit Complaint"]:
                 st.markdown("#### Department Predictions")
                 if departments:
                     dept_df = pd.DataFrame(departments)
-                    dept_df["Model Score (%)"] = dept_df["confidence"].astype(float)
-                    dept_df.loc[dept_df["Model Score (%)"] <= 1, "Model Score (%)"] *= 100
+                    dept_df["Model Score (%)"] = dept_df["confidence"].map(
+                        lambda value: (
+                            "N/A"
+                            if pd.isna(value)
+                            else f"{float(value) * (100 if float(value) <= 1 else 1):.2f}"
+                        )
+                    )
                     st.dataframe(
                         dept_df.rename(columns={"department": "Department"})[["Department", "Model Score (%)"]],
                         use_container_width=True,
                         hide_index=True
                     )
-                    if departments[0].get("routing_reason"):
+                    if departments[0].get("suggested_department"):
                         st.caption(
-                            "Maintenance was selected by a matching "
-                            "lift/elevator repair rule. Scores are the "
-                            "classifier's original model outputs."
+                            "Classifier suggestion before review: "
+                            f"{departments[0]['suggested_department']} "
+                            f"({departments[0].get('suggested_confidence')}%); "
+                            "this is not a confidence score for Others."
                         )
+                    if departments[0].get("routing_reason"):
+                        if departments[0]["department"] != "Others":
+                            st.caption(
+                                "Maintenance was selected by a matching "
+                                "lift/elevator repair rule. Scores are the "
+                                "classifier's original model outputs."
+                            )
                     else:
                         st.caption(
                             "Model scores are not guaranteed probabilities."
@@ -1367,10 +1412,20 @@ elif page == "Complaint Management":
             )
 
         with c3:
-            statuses = ["All", "Pending", "In Progress", "Resolved"]
-            selected_status = st.selectbox(
-                "Status", statuses
+            open_count = int(
+                df["status"].isin(["Pending", "In Progress"]).sum()
             )
+            closed_count = int(df["status"].eq("Resolved").sum())
+            status_filters = {
+                f"Open ({open_count})": "open",
+                f"Closed ({closed_count})": "closed",
+                f"All ({len(df)})": "all",
+            }
+            selected_status = st.selectbox(
+                "Complaint status",
+                list(status_filters.keys()),
+            )
+            selected_status = status_filters[selected_status]
 
 
         filtered = df.copy()
@@ -1396,9 +1451,13 @@ elif page == "Complaint Management":
                 filtered["priority"] == selected_priority
             ]
 
-        if selected_status != "All":
+        if selected_status == "open":
             filtered = filtered[
-                filtered["status"] == selected_status
+                filtered["status"].isin(["Pending", "In Progress"])
+            ]
+        elif selected_status == "closed":
+            filtered = filtered[
+                filtered["status"] == "Resolved"
             ]
 
         current_filters = (
@@ -1427,13 +1486,37 @@ elif page == "Complaint Management":
 
         for _, complaint in page_items.iterrows():
 
+            support_count = int(complaint.get("support_count", 0) or 0)
+            manual_review = complaint["department"] == "Others"
+            predictions = safe_json(complaint.get("department_predictions"))
+            review_prediction = predictions[0] if predictions else {}
+            endorsement_label = (
+                f" | {support_count} endorsements"
+                if support_count else ""
+            )
+            review_label = " | MANUAL REVIEW" if manual_review else ""
             with st.expander(
                 f"Complaint #{complaint['id']} | "
                 f"{complaint['department']} | "
-                f"{complaint['priority']}"
+                f"{complaint['priority']}{review_label}{endorsement_label}"
             ):
 
                 st.write(complaint["complaint_text"])
+
+                if manual_review:
+                    st.warning(
+                        "Manual review required: "
+                        + review_prediction.get(
+                            "routing_reason",
+                            "This complaint was routed to Others.",
+                        )
+                    )
+                    if review_prediction.get("suggested_department"):
+                        st.caption(
+                            "Classifier suggestion: "
+                            f"{review_prediction['suggested_department']} "
+                            f"({review_prediction.get('suggested_confidence')}%)."
+                        )
 
                 a, b, c = st.columns(3)
 
@@ -1444,12 +1527,9 @@ elif page == "Complaint Management":
                 st.write(
                     f"**Submitted:** {complaint['submitted_at']}"
                 )
-                support_count = int(
-                    complaint.get("support_count", 0) or 0
-                )
                 if support_count:
                     st.write(
-                        f"**Additional +1 reports:** {support_count}"
+                        f"**Additional endorsements:** {support_count}"
                     )
 
                 current_status = complaint.get("status", "Pending")

@@ -105,6 +105,8 @@ campus_locations = [
     "Science Lab", "Sports Ground"
 ]
 
+DEPARTMENT_REVIEW_CUTOFF = 50
+
 
 def classify_department(text):
 
@@ -355,6 +357,48 @@ def calculate_priority(text, urgency_result):
     }
 
 
+def route_department_for_manual_review(departments, sentiment):
+    review_reasons = []
+    suggested_department = departments[0] if departments else None
+
+    if str(sentiment.get("sentiment", "")).casefold() == "positive":
+        review_reasons.append(
+            "Positive sentiment was detected; manual review is required."
+        )
+
+    if suggested_department is None:
+        review_reasons.append(
+            "No department prediction was available; manual review is required."
+        )
+    else:
+        confidence = suggested_department.get("confidence")
+        has_rule_based_route = bool(suggested_department.get("routing_reason"))
+        if confidence is None or (
+            float(confidence) < DEPARTMENT_REVIEW_CUTOFF
+            and not has_rule_based_route
+        ):
+            review_reasons.append(
+                f"Top department confidence is below "
+                f"{DEPARTMENT_REVIEW_CUTOFF}%; manual review is required."
+            )
+
+    if not review_reasons:
+        return departments, None
+
+    other_prediction = {
+        "department": "Others",
+        "confidence": None,
+        "routing_reason": " ".join(review_reasons),
+    }
+    if suggested_department is not None:
+        other_prediction["suggested_department"] = suggested_department["department"]
+        other_prediction["suggested_confidence"] = suggested_department.get(
+            "confidence"
+        )
+
+    return [other_prediction], other_prediction["routing_reason"]
+
+
 def process_complaint(text, progress_callback=None):
 
     if progress_callback:
@@ -366,10 +410,16 @@ def process_complaint(text, progress_callback=None):
         progress_callback("Checking tone and emotion")
     sentiment = analyze_sentiment(text)
     emotion = detect_emotion(text)
+    departments, department_review_reason = route_department_for_manual_review(
+        departments,
+        sentiment,
+    )
 
     if progress_callback:
         progress_callback("Assessing priority")
     priority = calculate_priority(text, urgency)
+    if department_review_reason:
+        priority["needs_human_review"] = True
 
     if progress_callback:
         progress_callback("Finding keywords, locations, and durations")
@@ -383,6 +433,7 @@ def process_complaint(text, progress_callback=None):
 
     return {
         "department_predictions": departments,
+        "department_review_reason": department_review_reason,
         "urgency": urgency,
         "sentiment": sentiment,
         "emotion": emotion,
